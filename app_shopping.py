@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime
 import json
 import re
 from typing import Any
@@ -56,18 +56,6 @@ st.markdown(
             font-size: 11px;
             font-weight: 700;
             letter-spacing: 0.3px;
-        }
-        .badge-flash {
-            background-color: #fee2e2;
-            color: #991b1b;
-        }
-        .badge-retail {
-            background-color: #dbeafe;
-            color: #1e40af;
-        }
-        .badge-corp {
-            background-color: #fef3c7;
-            color: #92400e;
         }
         .badge-seg {
             background-color: #f1f5f9;
@@ -129,16 +117,15 @@ def get_db_connection():
 
 def run_ttl_and_expiry_maintenance() -> dict[str, int]:
   """
-    Memvalidasi masa berlaku promo (valid_until) dan batas kesegaran data (expires_at).
-    Promo yang kedaluwarsa diubah menjadi EXPIRED, yang melewati TTL diubah menjadi NEEDS_CONFIRMATION,
-    dan dicatat ke audit_logs.
-    """
+  Memvalidasi masa berlaku promo (valid_until) dan batas kesegaran data (expires_at).
+  Promo yang kedaluwarsa diubah menjadi EXPIRED, yang melewati TTL diubah menjadi NEEDS_CONFIRMATION,
+  dan dicatat ke audit_logs.
+  """
   stats = {"expired": 0, "needs_confirmation": 0}
   conn = get_db_connection()
   try:
     with conn:
       with conn.cursor(cursor_factory=RealDictCursor) as cur:
-        # 1. Tandai promo yang sudah melewati valid_until sebagai EXPIRED
         cur.execute("""
                     UPDATE offers
                     SET trust_status = 'EXPIRED', updated_at = NOW()
@@ -158,11 +145,12 @@ def run_ttl_and_expiry_maintenance() -> dict[str, int]:
               (
                   str(row["offer_id"]),
                   json.dumps({"trust_status": "VERIFIED"}),
-                  json.dumps({"trust_status": "EXPIRED", "reason": "valid_until_passed"}),
+                  json.dumps(
+                      {"trust_status": "EXPIRED", "reason": "valid_until_passed"}
+                  ),
               ),
           )
 
-        # 2. Tandai promo aktif yang melewati TTL (expires_at) sebagai NEEDS_CONFIRMATION
         cur.execute("""
                     UPDATE offers
                     SET trust_status = 'NEEDS_CONFIRMATION', updated_at = NOW()
@@ -183,7 +171,10 @@ def run_ttl_and_expiry_maintenance() -> dict[str, int]:
               (
                   str(row["offer_id"]),
                   json.dumps({"trust_status": "VERIFIED"}),
-                  json.dumps({"trust_status": "NEEDS_CONFIRMATION", "reason": "expires_at_passed"}),
+                  json.dumps({
+                      "trust_status": "NEEDS_CONFIRMATION",
+                      "reason": "expires_at_passed",
+                  }),
               ),
           )
   finally:
@@ -194,9 +185,9 @@ def run_ttl_and_expiry_maintenance() -> dict[str, int]:
 @st.cache_data(ttl=120)
 def fetch_active_verified_offers(_refresh_tick: int = 0) -> pd.DataFrame:
   """
-    Mengambil hanya promo resmi yang berstatus VERIFIED dan sedang aktif berjalan
-    berdasarkan rentang waktu valid_from..valid_until serta belum melewati expires_at.
-    """
+  Mengambil seluruh promo resmi yang berstatus VERIFIED dan sedang aktif berjalan
+  berdasarkan rentang waktu valid_from..valid_until serta belum melewati expires_at.
+  """
   query = """
         SELECT
             o.offer_id::text AS offer_id,
@@ -231,14 +222,7 @@ def fetch_active_verified_offers(_refresh_tick: int = 0) -> pd.DataFrame:
           AND pr.domain_verified = TRUE
           AND NOW() BETWEEN o.valid_from AND o.valid_until
           AND NOW() < o.expires_at
-        ORDER BY
-            CASE o.promo_program_type
-                WHEN 'FLASH_PROMO' THEN 1
-                WHEN 'RETAIL_REGULER' THEN 2
-                WHEN 'CORPORATE_MANUFACTURE' THEN 3
-                ELSE 4
-            END,
-            o.updated_at DESC;
+        ORDER BY o.updated_at DESC;
     """
   conn = get_db_connection()
   try:
@@ -248,7 +232,9 @@ def fetch_active_verified_offers(_refresh_tick: int = 0) -> pd.DataFrame:
   return df
 
 
-def submit_complaint(offer_id: str, reported_price: float | None, notes: str) -> None:
+def submit_complaint(
+    offer_id: str, reported_price: float | None, notes: str
+) -> None:
   conn = get_db_connection()
   try:
     with conn:
@@ -269,22 +255,28 @@ def submit_complaint(offer_id: str, reported_price: float | None, notes: str) ->
                 """,
             (
                 str(comp["complaint_id"]),
-                json.dumps({"offer_id": offer_id, "reported_price": reported_price, "notes": notes.strip()}),
+                json.dumps({
+                    "offer_id": offer_id,
+                    "reported_price": reported_price,
+                    "notes": notes.strip(),
+                }),
             ),
         )
   finally:
     conn.close()
 
 
-def parse_ai_query(user_query: str, available_categories: list[str]) -> dict[str, Any]:
+def parse_ai_query(
+    user_query: str, available_categories: list[str]
+) -> dict[str, Any]:
   """
-    Menerjemahkan kalimat pencarian pengguna menjadi filter terstruktur.
-    Menggunakan Gemini API jika tersedia, dengan fallback aturan deterministik lokal.
-    """
+  Menerjemahkan kalimat pencarian pengguna menjadi filter kata kunci.
+  Menggunakan Gemini API jika tersedia, dengan fallback aturan deterministik lokal.
+  """
   default_filter = {
-      "keywords": [w.lower() for w in re.findall(r"[a-zA-Z0-9]+", user_query) if len(w) > 2],
-      "program_types": [],
-      "target_segment": None,
+      "keywords": [
+          w.lower() for w in re.findall(r"[a-zA-Z0-9]+", user_query) if len(w) > 2
+      ],
       "summary_hint": f"Pencarian untuk: '{user_query}'",
   }
 
@@ -293,20 +285,15 @@ def parse_ai_query(user_query: str, available_categories: list[str]) -> dict[str
     try:
       client = genai.Client(api_key=api_key)
       prompt = f"""
-            Ekstrak niat pencarian promo aktif dari kalimat pengguna berikut.
+            Ekstrak kata kunci pencarian promo aktif dari kalimat pengguna berikut.
             Kalimat pengguna: "{user_query}"
             Kategori yang ada di katalog: {available_categories}
 
             Kembalikan HANYA JSON valid dengan struktur:
             {{
               "keywords": ["kata", "kunci", "relevan"],
-              "program_types": [],
-              "target_segment": null,
               "summary_hint": "ringkasan singkat maksud pencarian dalam bahasa Indonesia"
             }}
-            Nilai program_types hanya boleh berisi kombinasi dari: "FLASH_PROMO", "RETAIL_REGULER", "CORPORATE_MANUFACTURE".
-            Jika pengguna bilang "promo reguler maupun flash promo" atau tidak menyebut tipe spesifik, biarkan program_types [] (artinya semua tipe promo aktif).
-            Nilai target_segment hanya boleh "B2C_RETAIL", "B2B_CORPORATE", atau null.
             """
       response = client.models.generate_content(
           model="gemini-2.5-flash",
@@ -317,62 +304,50 @@ def parse_ai_query(user_query: str, available_categories: list[str]) -> dict[str
       parsed = json.loads(text)
       if isinstance(parsed, dict):
         return {
-            "keywords": [str(k).lower() for k in parsed.get("keywords", []) if str(k).strip()],
-            "program_types": [
-                pt
-                for pt in parsed.get("program_types", [])
-                if pt in {"FLASH_PROMO", "RETAIL_REGULER", "CORPORATE_MANUFACTURE"}
+            "keywords": [
+                str(k).lower() for k in parsed.get("keywords", []) if str(k).strip()
             ],
-            "target_segment": parsed.get("target_segment")
-            if parsed.get("target_segment") in {"B2C_RETAIL", "B2B_CORPORATE"}
-            else None,
-            "summary_hint": parsed.get("summary_hint") or default_filter["summary_hint"],
+            "summary_hint": parsed.get("summary_hint")
+            or default_filter["summary_hint"],
         }
     except Exception:
       pass
 
-  # Fallback lokal jika Gemini SDK/key belum dikonfigurasi
   q_lower = user_query.lower()
-  prog_types: list[str] = []
-  has_flash = "flash" in q_lower
-  has_reguler = "reguler" in q_lower or "retail" in q_lower
-  has_corp = any(w in q_lower for w in ["corporate", "korporasi", "b2b", "manufaktur", "pabrik", "moq", "grosir"])
-
-  if has_flash and not has_reguler and not has_corp:
-    prog_types = ["FLASH_PROMO"]
-  elif has_reguler and not has_flash and not has_corp:
-    prog_types = ["RETAIL_REGULER"]
-  elif has_corp and not has_flash and not has_reguler:
-    prog_types = ["CORPORATE_MANUFACTURE"]
-
-  target_seg = None
-  if has_corp:
-    target_seg = "B2B_CORPORATE"
-  elif any(w in q_lower for w in ["pria", "wanita", "anak", "konsumen", "b2c", "sepatu", "baju", "kaos"]):
-    target_seg = "B2C_RETAIL"
-
-  stop_words = {"promo", "diskon", "hari", "ini", "untuk", "yang", "sedang", "berjalan", "dan", "atau", "cari", "program", "produk"}
-  keywords = [w for w in re.findall(r"[a-zA-Z0-9]+", q_lower) if len(w) > 1 and w not in stop_words]
+  stop_words = {
+      "promo",
+      "diskon",
+      "hari",
+      "ini",
+      "untuk",
+      "yang",
+      "sedang",
+      "berjalan",
+      "dan",
+      "atau",
+      "cari",
+      "program",
+      "produk",
+  }
+  keywords = [
+      w
+      for w in re.findall(r"[a-zA-Z0-9]+", q_lower)
+      if len(w) > 1 and w not in stop_words
+  ]
 
   return {
       "keywords": keywords,
-      "program_types": prog_types,
-      "target_segment": target_seg,
-      "summary_hint": f"Filter otomatis untuk: '{user_query}'",
+      "summary_hint": f"Pencarian untuk: '{user_query}'",
   }
 
 
-def filter_offers_by_ai(df: pd.DataFrame, parsed: dict[str, Any]) -> pd.DataFrame:
+def filter_offers_by_ai(
+    df: pd.DataFrame, parsed: dict[str, Any]
+) -> pd.DataFrame:
   if df.empty:
     return df
 
   out = df.copy()
-  if parsed["program_types"]:
-    out = out[out["promo_program_type"].isin(parsed["program_types"])]
-
-  if parsed["target_segment"]:
-    out = out[out["target_segment"].isin([parsed["target_segment"], "BOTH"])]
-
   keywords = parsed["keywords"]
   if keywords:
     searchable = (
@@ -401,8 +376,13 @@ def filter_offers_by_ai(df: pd.DataFrame, parsed: dict[str, Any]) -> pd.DataFram
 
 @st.dialog("Laporkan Ketidaksesuaian Promo")
 def open_complaint_dialog(offer_row: pd.Series):
-  st.write(f"**Produk:** {offer_row['product_name']} ({offer_row['principal_name']})")
-  st.caption(f"Offer ID: `{offer_row['offer_id']}` | Harga terpantau: {format_idr(offer_row['estimated_final_price'])}")
+  st.write(
+      f"**Produk:** {offer_row['product_name']} ({offer_row['principal_name']})"
+  )
+  st.caption(
+      f"Offer ID: `{offer_row['offer_id']}` | Harga terpantau:"
+      f" {format_idr(offer_row['estimated_final_price'])}"
+  )
   with st.form("complaint_form", clear_on_submit=True):
     rep_price = st.number_input(
         "Harga yang Anda temukan di situs prinsipal (Rp, opsional)",
@@ -411,7 +391,8 @@ def open_complaint_dialog(offer_row: pd.Series):
         value=0.0,
     )
     notes = st.text_area(
-        "Jelaskan ketidaksesuaian (misal: kode promo tidak berlaku, promo sudah berakhir, syarat MOQ berbeda)",
+        "Jelaskan ketidaksesuaian (misal: kode promo tidak berlaku, promo sudah"
+        " berakhir, syarat MOQ berbeda)",
         placeholder="Contoh: Kode promo tidak aktif saat checkout di situs resmi.",
     )
     submitted = st.form_submit_button("Kirim Laporan")
@@ -429,39 +410,44 @@ def open_complaint_dialog(offer_row: pd.Series):
 
 
 def render_offer_card(row: pd.Series, idx: int):
-  prog_type = row["promo_program_type"]
-  if prog_type == "FLASH_PROMO":
-    prog_label = "⚡ FLASH PROMO"
-    prog_css = "badge-flash"
-  elif prog_type == "RETAIL_REGULER":
-    prog_label = "🛍️ RETAIL REGULER"
-    prog_css = "badge-retail"
-  else:
-    prog_label = "🏭 CORPORATE & MANUFAKTUR"
-    prog_css = "badge-corp"
-
-  seg_label = "B2B KORPORASI" if row["target_segment"] == "B2B_CORPORATE" else "B2C RETAIL"
+  seg_label = (
+      "B2B KORPORASI" if row["target_segment"] == "B2B_CORPORATE" else "B2C"
+  )
 
   obs_price = float(row["observed_price"])
-  med_price = float(row["median_30d_price"]) if pd.notna(row["median_30d_price"]) else None
+  med_price = (
+      float(row["median_30d_price"])
+      if pd.notna(row["median_30d_price"])
+      else None
+  )
   comp_text = ""
   if med_price and med_price > 0:
     diff_pct = ((med_price - obs_price) / med_price) * 100
     if diff_pct > 0:
-      comp_text = f" • {diff_pct:.1f}% lebih rendah dari median 30 hari ({format_idr(med_price)})"
+      comp_text = (
+          f" • {diff_pct:.1f}% lebih rendah dari median 30 hari"
+          f" ({format_idr(med_price)})"
+      )
     else:
       comp_text = f" • Median 30 hari: {format_idr(med_price)}"
 
   until_dt = pd.to_datetime(row["valid_until"]).astimezone(WIB)
   ttl_dt = pd.to_datetime(row["expires_at"]).astimezone(WIB)
-  code_info = f" • Kode: <code>{row['promo_code']}</code>" if pd.notna(row["promo_code"]) and row["promo_code"] else ""
-  moq_info = f" • Min. order (MOQ): <b>{int(row['min_order_qty'])}</b>" if int(row["min_order_qty"]) > 1 else ""
+  code_info = (
+      f" • Kode: <code>{row['promo_code']}</code>"
+      if pd.notna(row["promo_code"]) and row["promo_code"]
+      else ""
+  )
+  moq_info = (
+      f" • Min. order (MOQ): <b>{int(row['min_order_qty'])}</b>"
+      if int(row["min_order_qty"]) > 1
+      else ""
+  )
 
   st.markdown(
       f"""
         <div class="promo-card">
             <div class="promo-header">
-                <span class="badge {prog_css}">{prog_label}</span>
                 <span class="badge badge-seg">{seg_label}</span>
                 <span class="badge badge-seg">✅ VERIFIED</span>
             </div>
@@ -482,7 +468,9 @@ def render_offer_card(row: pd.Series, idx: int):
   with c1:
     st.link_button("Buka Situs Resmi", row["offer_url"], use_container_width=True)
   with c2:
-    if st.button("Laporkan", key=f"report_{row['offer_id']}_{idx}", use_container_width=True):
+    if st.button(
+        "Laporkan", key=f"report_{row['offer_id']}_{idx}", use_container_width=True
+    ):
       open_complaint_dialog(row)
 
 
@@ -491,7 +479,6 @@ def render_offers_grid(df_subset: pd.DataFrame, empty_message: str):
     st.info(empty_message)
     return
 
-  # 3 kolom pada layar lebar, otomatis menumpuk vertikal di mobile
   cols = st.columns(3)
   for idx, (_, row) in enumerate(df_subset.iterrows()):
     with cols[idx % 3]:
@@ -502,15 +489,16 @@ def main():
   if "refresh_tick" not in st.session_state:
     st.session_state.refresh_tick = 0
   if "last_refresh_wib" not in st.session_state:
-    st.session_state.last_refresh_wib = datetime.now(WIB).strftime("%d %b %Y, %H:%M:%S WIB")
+    st.session_state.last_refresh_wib = datetime.now(WIB).strftime(
+        "%d %b %Y, %H:%M:%S WIB"
+    )
 
-  # Header & Tombol Refresh
   col_title, col_action = st.columns([4.5, 1.5])
   with col_title:
     st.title("🏷️ AI Shopping Intelligence")
     st.caption(
-        "Know the real price before you buy — Promo Resmi Aktif (Retail, Corporate & Manufaktur) • "
-        f"Sinkronisasi: {st.session_state.last_refresh_wib}"
+        "Know the real price before you buy — Seluruh Promo Resmi Aktif •"
+        f" Sinkronisasi: {st.session_state.last_refresh_wib}"
     )
   with col_action:
     st.write("")
@@ -518,24 +506,29 @@ def main():
       try:
         maint = run_ttl_and_expiry_maintenance()
         st.session_state.refresh_tick += 1
-        st.session_state.last_refresh_wib = datetime.now(WIB).strftime("%d %b %Y, %H:%M:%S WIB")
+        st.session_state.last_refresh_wib = datetime.now(WIB).strftime(
+            "%d %b %Y, %H:%M:%S WIB"
+        )
         st.cache_data.clear()
         st.toast(
-            f"Promo diperbarui! Kedaluwarsa: {maint['expired']}, Perlu cek ulang TTL: {maint['needs_confirmation']}"
+            "Promo diperbarui! Kedaluwarsa:"
+            f" {maint['expired']}, Perlu cek ulang TTL:"
+            f" {maint['needs_confirmation']}"
         )
         st.rerun()
       except Exception as exc:
         st.error(f"Gagal memperbarui promo: {exc}")
 
-  # Ambil data promo aktif terverifikasi dari PostgreSQL
   try:
     df_active = fetch_active_verified_offers(st.session_state.refresh_tick)
   except Exception as exc:
-    st.error(f"Koneksi ke database PostgreSQL gagal. Periksa `.streamlit/secrets.toml` dan jaringan. Detail: {exc}")
+    st.error(
+        "Koneksi ke database PostgreSQL gagal. Periksa"
+        f" `.streamlit/secrets.toml` dan jaringan. Detail: {exc}"
+    )
     st.stop()
 
-  # Pencarian Program Promo Berbasis AI
-  st.subheader("🤖 Pencarian Program Promo Berbasis AI")
+  st.subheader("🤖 Pencarian Promo Berbasis AI")
   ai_query = st.text_input(
       "Ketik kebutuhan promo Anda secara alami",
       placeholder="Contoh: promo hari ini untuk produk sepatu olahraga pria",
@@ -543,7 +536,11 @@ def main():
   )
 
   if ai_query.strip():
-    categories = sorted(df_active["category"].dropna().unique().tolist()) if not df_active.empty else []
+    categories = (
+        sorted(df_active["category"].dropna().unique().tolist())
+        if not df_active.empty
+        else []
+    )
     parsed = parse_ai_query(ai_query.strip(), categories)
     df_search = filter_offers_by_ai(df_active, parsed)
 
@@ -564,40 +561,12 @@ def main():
     )
     st.divider()
 
-  # Ringkasan metrik cepat
-  m1, m2, m3, m4 = st.columns(4)
-  m1.metric("Total Promo Aktif", len(df_active))
-  m2.metric("Flash Promo", int((df_active["promo_program_type"] == "FLASH_PROMO").sum()) if not df_active.empty else 0)
-  m3.metric("Retail Reguler", int((df_active["promo_program_type"] == "RETAIL_REGULER").sum()) if not df_active.empty else 0)
-  m4.metric(
-      "Corporate & Manufaktur",
-      int((df_active["promo_program_type"] == "CORPORATE_MANUFACTURE").sum()) if not df_active.empty else 0,
+  st.metric("Total Promo Aktif", len(df_active))
+  st.divider()
+
+  render_offers_grid(
+      df_active, "Belum ada program promo resmi aktif saat ini."
   )
-
-  # Tampilan Langsung Program Diskon (Semua / Flash / Retail / Corporate & Manufaktur)
-  tab_all, tab_flash, tab_retail, tab_corp = st.tabs([
-      "📋 Semua Promo Aktif",
-      "⚡ Flash Promo",
-      "🛍️ Retail Reguler",
-      "🏭 Corporate & Manufaktur",
-  ])
-
-  with tab_all:
-    render_offers_grid(df_active, "Belum ada program promo resmi aktif saat ini.")
-
-  with tab_flash:
-    df_flash = df_active[df_active["promo_program_type"] == "FLASH_PROMO"] if not df_active.empty else pd.DataFrame()
-    render_offers_grid(df_flash, "Tidak ada Flash Promo resmi yang sedang berlangsung saat ini.")
-
-  with tab_retail:
-    df_retail = df_active[df_active["promo_program_type"] == "RETAIL_REGULER"] if not df_active.empty else pd.DataFrame()
-    render_offers_grid(df_retail, "Tidak ada Promo Retail Reguler aktif saat ini.")
-
-  with tab_corp:
-    df_corp = (
-        df_active[df_active["promo_program_type"] == "CORPORATE_MANUFACTURE"] if not df_active.empty else pd.DataFrame()
-    )
-    render_offers_grid(df_corp, "Tidak ada program promo Corporate & Manufaktur aktif saat ini.")
 
 
 if __name__ == "__main__":
