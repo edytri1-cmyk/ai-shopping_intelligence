@@ -1,6 +1,5 @@
 from datetime import datetime
 import json
-import re
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -9,20 +8,8 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 import streamlit as st
 
-try:
-  from google import genai
-
-  HAS_GENAI = True
-except ImportError:
-  HAS_GENAI = False
-
 WIB = ZoneInfo("Asia/Jakarta")
-GEMINI_FLASH_MODELS = [
-    "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite-preview",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
-]
+
 st.set_page_config(
     page_title="AI Shopping Intelligence",
     page_icon="🏷️",
@@ -81,23 +68,6 @@ st.markdown(
             font-size: 12.5px;
             color: #334155;
             line-height: 1.5;
-        }
-        .ai-box {
-            background-color: #f8fafc;
-            border-left: 4px solid #2563eb;
-            border-radius: 8px;
-            padding: 12px 16px;
-            margin: 10px 0 16px 0;
-        }
-        .ai-meta {
-            font-size: 12px;
-            color: #475569;
-            margin-top: 6px;
-        }
-        .ai-err {
-            font-size: 12px;
-            color: #b91c1c;
-            margin-top: 4px;
         }
         @media (max-width: 640px) {
             .price-main {
@@ -281,132 +251,6 @@ def submit_complaint(
     conn.close()
 
 
-def _shorten_error(exc: Exception, max_len: int = 140) -> str:
-  msg = " ".join(str(exc).splitlines()).strip()
-  if not msg:
-    msg = type(exc).__name__
-  return (msg[: max_len - 3] + "...") if len(msg) > max_len else msg
-
-
-def parse_ai_query(
-    user_query: str, available_categories: list[str]
-) -> dict[str, Any]:
-  """
-  Menerjemahkan kalimat pencarian pengguna menjadi filter kata kunci.
-  Menggunakan model Gemini Flash terbaru jika tersedia, dengan fallback aturan lokal.
-  """
-  q_lower = user_query.lower()
-  stop_words = {
-      "promo",
-      "diskon",
-      "hari",
-      "ini",
-      "untuk",
-      "yang",
-      "sedang",
-      "berjalan",
-      "dan",
-      "atau",
-      "cari",
-      "program",
-      "produk",
-  }
-  fallback_keywords = [
-      w
-      for w in re.findall(r"[a-zA-Z0-9]+", q_lower)
-      if len(w) > 1 and w not in stop_words
-  ]
-  fallback_hint = f"Pencarian untuk: '{user_query}'"
-
-  api_key = st.secrets.get("GEMINI_API_KEY")
-  error_msg: str | None = None
-
-  if not HAS_GENAI:
-    error_msg = "Library google-genai belum terpasang."
-  elif not api_key:
-    error_msg = "GEMINI_API_KEY belum diisi di Secrets."
-  else:
-    client = genai.Client(api_key=api_key)
-    prompt = f"""
-            Ekstrak kata kunci pencarian promo aktif dari kalimat pengguna berikut.
-            Kalimat pengguna: "{user_query}"
-            Kategori yang ada di katalog: {available_categories}
-
-            Kembalikan HANYA JSON valid dengan struktur:
-            {{
-              "keywords": ["kata", "kunci", "relevan"],
-              "summary_hint": "ringkasan singkat maksud pencarian dalam bahasa Indonesia"
-            }}
-            """
-    last_exc: Exception | None = None
-    for model_name in GEMINI_FLASH_MODELS:
-      try:
-        response = client.models.generate_content(
-            model=model_name,
-            contents=prompt,
-        )
-        text = (response.text or "").strip()
-        text = re.sub(r"^```json\s*|\s*```$", "", text)
-        parsed = json.loads(text)
-        if not isinstance(parsed, dict):
-          raise ValueError("Format respons Gemini bukan objek JSON.")
-
-        keywords = [
-            str(k).lower() for k in parsed.get("keywords", []) if str(k).strip()
-        ]
-        return {
-            "keywords": keywords,
-            "summary_hint": parsed.get("summary_hint") or fallback_hint,
-            "engine": f"Gemini ({model_name})",
-            "error": None,
-        }
-      except Exception as exc:
-        last_exc = exc
-
-    if last_exc is not None:
-      error_msg = _shorten_error(last_exc)
-
-  return {
-      "keywords": fallback_keywords,
-      "summary_hint": fallback_hint,
-      "engine": "Fallback Lokal",
-      "error": error_msg,
-  }
-
-
-def filter_offers_by_ai(
-    df: pd.DataFrame, parsed: dict[str, Any]
-) -> pd.DataFrame:
-  if df.empty:
-    return df
-
-  out = df.copy()
-  keywords = parsed["keywords"]
-  if keywords:
-    searchable = (
-        out["product_name"].fillna("")
-        + " "
-        + out["brand"].fillna("")
-        + " "
-        + out["category"].fillna("")
-        + " "
-        + out["model_number"].fillna("")
-        + " "
-        + out["principal_name"].fillna("")
-        + " "
-        + out["promo_mechanic"].fillna("")
-        + " "
-        + out["specification"].astype(str)
-    ).str.lower()
-
-    mask = pd.Series(False, index=out.index)
-    for kw in keywords:
-      mask = mask | searchable.str.contains(re.escape(kw), regex=True)
-    out = out[mask]
-
-  return out
-
-
 @st.dialog("Laporkan Ketidaksesuaian Promo")
 def open_complaint_dialog(offer_row: pd.Series):
   st.write(
@@ -560,48 +404,6 @@ def main():
         f" `.streamlit/secrets.toml` dan jaringan. Detail: {exc}"
     )
     st.stop()
-
-  st.subheader("🤖 Pencarian Promo Berbasis AI")
-  ai_query = st.text_input(
-      "Ketik kebutuhan promo Anda secara alami",
-      placeholder="Contoh: promo hari ini untuk produk sepatu olahraga pria",
-      label_visibility="collapsed",
-  )
-
-  if ai_query.strip():
-    categories = (
-        sorted(df_active["category"].dropna().unique().tolist())
-        if not df_active.empty
-        else []
-    )
-    parsed = parse_ai_query(ai_query.strip(), categories)
-    df_search = filter_offers_by_ai(df_active, parsed)
-
-    kw_text = ", ".join(parsed["keywords"]) if parsed["keywords"] else "-"
-    err_html = (
-        f'<div class="ai-err">⚠️ Error Gemini: {parsed["error"]}</div>'
-        if parsed.get("error")
-        else ""
-    )
-
-    st.markdown(
-        f"""
-        <div class="ai-box">
-            <b>Ringkasan Pencarian AI:</b> {parsed['summary_hint']}<br>
-            <span style="font-size:13px; color:#334155;">
-                Ditemukan <b>{len(df_search)}</b> program promo resmi yang sedang aktif dan terverifikasi.
-            </span>
-            <div class="ai-meta">Mesin: <b>{parsed['engine']}</b> • Kata kunci: <code>{kw_text}</code></div>
-            {err_html}
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    render_offers_grid(
-        df_search,
-        "Tidak ada promo resmi aktif yang cocok dengan pencarian tersebut saat ini.",
-    )
-    st.divider()
 
   st.metric("Total Promo Aktif", len(df_active))
   st.divider()
