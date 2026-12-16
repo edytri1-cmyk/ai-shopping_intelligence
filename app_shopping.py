@@ -84,6 +84,16 @@ st.markdown(
             padding: 12px 16px;
             margin: 10px 0 16px 0;
         }
+        .ai-meta {
+            font-size: 12px;
+            color: #475569;
+            margin-top: 6px;
+        }
+        .ai-err {
+            font-size: 12px;
+            color: #b91c1c;
+            margin-top: 4px;
+        }
         @media (max-width: 640px) {
             .price-main {
                 font-size: 18px;
@@ -266,6 +276,13 @@ def submit_complaint(
     conn.close()
 
 
+def _shorten_error(exc: Exception, max_len: int = 140) -> str:
+  msg = " ".join(str(exc).splitlines()).strip()
+  if not msg:
+    msg = type(exc).__name__
+  return (msg[: max_len - 3] + "...") if len(msg) > max_len else msg
+
+
 def parse_ai_query(
     user_query: str, available_categories: list[str]
 ) -> dict[str, Any]:
@@ -273,15 +290,37 @@ def parse_ai_query(
   Menerjemahkan kalimat pencarian pengguna menjadi filter kata kunci.
   Menggunakan Gemini API jika tersedia, dengan fallback aturan deterministik lokal.
   """
-  default_filter = {
-      "keywords": [
-          w.lower() for w in re.findall(r"[a-zA-Z0-9]+", user_query) if len(w) > 2
-      ],
-      "summary_hint": f"Pencarian untuk: '{user_query}'",
+  q_lower = user_query.lower()
+  stop_words = {
+      "promo",
+      "diskon",
+      "hari",
+      "ini",
+      "untuk",
+      "yang",
+      "sedang",
+      "berjalan",
+      "dan",
+      "atau",
+      "cari",
+      "program",
+      "produk",
   }
+  fallback_keywords = [
+      w
+      for w in re.findall(r"[a-zA-Z0-9]+", q_lower)
+      if len(w) > 1 and w not in stop_words
+  ]
+  fallback_hint = f"Pencarian untuk: '{user_query}'"
 
   api_key = st.secrets.get("GEMINI_API_KEY")
-  if HAS_GENAI and api_key:
+  error_msg: str | None = None
+
+  if not HAS_GENAI:
+    error_msg = "Library google-genai belum terpasang."
+  elif not api_key:
+    error_msg = "GEMINI_API_KEY belum diisi di Secrets."
+  else:
     try:
       client = genai.Client(api_key=api_key)
       prompt = f"""
@@ -302,42 +341,26 @@ def parse_ai_query(
       text = (response.text or "").strip()
       text = re.sub(r"^```json\s*|\s*```$", "", text)
       parsed = json.loads(text)
-      if isinstance(parsed, dict):
-        return {
-            "keywords": [
-                str(k).lower() for k in parsed.get("keywords", []) if str(k).strip()
-            ],
-            "summary_hint": parsed.get("summary_hint")
-            or default_filter["summary_hint"],
-        }
-    except Exception:
-      pass
+      if not isinstance(parsed, dict):
+        raise ValueError("Format respons Gemini bukan objek JSON.")
 
-  q_lower = user_query.lower()
-  stop_words = {
-      "promo",
-      "diskon",
-      "hari",
-      "ini",
-      "untuk",
-      "yang",
-      "sedang",
-      "berjalan",
-      "dan",
-      "atau",
-      "cari",
-      "program",
-      "produk",
-  }
-  keywords = [
-      w
-      for w in re.findall(r"[a-zA-Z0-9]+", q_lower)
-      if len(w) > 1 and w not in stop_words
-  ]
+      keywords = [
+          str(k).lower() for k in parsed.get("keywords", []) if str(k).strip()
+      ]
+      return {
+          "keywords": keywords,
+          "summary_hint": parsed.get("summary_hint") or fallback_hint,
+          "engine": "Gemini (gemini-2.5-flash)",
+          "error": None,
+      }
+    except Exception as exc:
+      error_msg = _shorten_error(exc)
 
   return {
-      "keywords": keywords,
-      "summary_hint": f"Pencarian untuk: '{user_query}'",
+      "keywords": fallback_keywords,
+      "summary_hint": fallback_hint,
+      "engine": "Fallback Lokal",
+      "error": error_msg,
   }
 
 
@@ -544,6 +567,13 @@ def main():
     parsed = parse_ai_query(ai_query.strip(), categories)
     df_search = filter_offers_by_ai(df_active, parsed)
 
+    kw_text = ", ".join(parsed["keywords"]) if parsed["keywords"] else "-"
+    err_html = (
+        f'<div class="ai-err">⚠️ Error Gemini: {parsed["error"]}</div>'
+        if parsed.get("error")
+        else ""
+    )
+
     st.markdown(
         f"""
         <div class="ai-box">
@@ -551,6 +581,8 @@ def main():
             <span style="font-size:13px; color:#334155;">
                 Ditemukan <b>{len(df_search)}</b> program promo resmi yang sedang aktif dan terverifikasi.
             </span>
+            <div class="ai-meta">Mesin: <b>{parsed['engine']}</b> • Kata kunci: <code>{kw_text}</code></div>
+            {err_html}
         </div>
         """,
         unsafe_allow_html=True,
