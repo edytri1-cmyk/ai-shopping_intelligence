@@ -17,8 +17,12 @@ except ImportError:
   HAS_GENAI = False
 
 WIB = ZoneInfo("Asia/Jakarta")
-GEMINI_FLASH_MODELS = ["gemini-3-flash-preview", "gemini-2.5-flash-lite"]
-
+GEMINI_FLASH_MODELS = [
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
+]
 st.set_page_config(
     page_title="AI Shopping Intelligence",
     page_icon="🏷️",
