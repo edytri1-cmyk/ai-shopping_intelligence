@@ -17,6 +17,7 @@ except ImportError:
   HAS_GENAI = False
 
 WIB = ZoneInfo("Asia/Jakarta")
+GEMINI_FLASH_MODELS = ["gemini-3-flash-preview", "gemini-2.5-flash-lite"]
 
 st.set_page_config(
     page_title="AI Shopping Intelligence",
@@ -288,7 +289,7 @@ def parse_ai_query(
 ) -> dict[str, Any]:
   """
   Menerjemahkan kalimat pencarian pengguna menjadi filter kata kunci.
-  Menggunakan Gemini API jika tersedia, dengan fallback aturan deterministik lokal.
+  Menggunakan model Gemini Flash terbaru jika tersedia, dengan fallback aturan lokal.
   """
   q_lower = user_query.lower()
   stop_words = {
@@ -321,9 +322,8 @@ def parse_ai_query(
   elif not api_key:
     error_msg = "GEMINI_API_KEY belum diisi di Secrets."
   else:
-    try:
-      client = genai.Client(api_key=api_key)
-      prompt = f"""
+    client = genai.Client(api_key=api_key)
+    prompt = f"""
             Ekstrak kata kunci pencarian promo aktif dari kalimat pengguna berikut.
             Kalimat pengguna: "{user_query}"
             Kategori yang ada di katalog: {available_categories}
@@ -334,27 +334,33 @@ def parse_ai_query(
               "summary_hint": "ringkasan singkat maksud pencarian dalam bahasa Indonesia"
             }}
             """
-      response = client.models.generate_content(
-          model="gemini-2.5-flash",
-          contents=prompt,
-      )
-      text = (response.text or "").strip()
-      text = re.sub(r"^```json\s*|\s*```$", "", text)
-      parsed = json.loads(text)
-      if not isinstance(parsed, dict):
-        raise ValueError("Format respons Gemini bukan objek JSON.")
+    last_exc: Exception | None = None
+    for model_name in GEMINI_FLASH_MODELS:
+      try:
+        response = client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+        )
+        text = (response.text or "").strip()
+        text = re.sub(r"^```json\s*|\s*```$", "", text)
+        parsed = json.loads(text)
+        if not isinstance(parsed, dict):
+          raise ValueError("Format respons Gemini bukan objek JSON.")
 
-      keywords = [
-          str(k).lower() for k in parsed.get("keywords", []) if str(k).strip()
-      ]
-      return {
-          "keywords": keywords,
-          "summary_hint": parsed.get("summary_hint") or fallback_hint,
-          "engine": "Gemini (gemini-2.5-flash)",
-          "error": None,
-      }
-    except Exception as exc:
-      error_msg = _shorten_error(exc)
+        keywords = [
+            str(k).lower() for k in parsed.get("keywords", []) if str(k).strip()
+        ]
+        return {
+            "keywords": keywords,
+            "summary_hint": parsed.get("summary_hint") or fallback_hint,
+            "engine": f"Gemini ({model_name})",
+            "error": None,
+        }
+      except Exception as exc:
+        last_exc = exc
+
+    if last_exc is not None:
+      error_msg = _shorten_error(last_exc)
 
   return {
       "keywords": fallback_keywords,
