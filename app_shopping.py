@@ -13,6 +13,7 @@ st.set_page_config(
     page_title="Promo Diskon Bekasi",
     page_icon="🛍️",
     layout="wide",
+    initial_sidebar_state="collapsed",
 )
 
 WIB = ZoneInfo("Asia/Jakarta")
@@ -24,19 +25,149 @@ def now_wib() -> datetime:
     return datetime.now(WIB)
 
 
+# ================== CUSTOM CSS ==================
+def inject_custom_css():
+    st.markdown(
+        """
+        <style>
+        /* ===== GLOBAL ===== */
+        html, body, [class*="css"] {
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        }
+
+        .stApp {
+            background: linear-gradient(180deg, #fff7f5 0%, #fffaf8 40%, #ffffff 100%);
+        }
+
+        /* Header */
+        .main-title {
+            font-size: clamp(1.6rem, 2.5vw, 2.2rem);
+            font-weight: 800;
+            color: #1f1f1f;
+            margin-bottom: 0.2rem;
+        }
+
+        .sub-caption {
+            font-size: clamp(0.85rem, 1.2vw, 1rem);
+            color: #666;
+            margin-bottom: 0.3rem;
+        }
+
+        /* Metric cards */
+        div[data-testid="stMetric"] {
+            background: white;
+            border: 1px solid #f0e4e1;
+            border-radius: 14px;
+            padding: 12px 16px;
+            box-shadow: 0 2px 8px rgba(180, 60, 40, 0.06);
+        }
+
+        /* Promo Card */
+        .promo-card {
+            background: #ffffff;
+            border: 1px solid #f0e0dc;
+            border-radius: 16px;
+            padding: 18px 16px 16px 16px;
+            min-height: 370px;
+            height: 100%;
+            box-shadow: 0 4px 14px rgba(180, 60, 40, 0.07);
+            transition: all 0.2s ease;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+
+        .promo-card:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 8px 20px rgba(180, 60, 40, 0.12);
+        }
+
+        .tenant-name {
+            font-size: clamp(1.05rem, 1.4vw, 1.25rem);
+            font-weight: 700;
+            color: #222;
+            margin-bottom: 2px;
+            line-height: 1.3;
+        }
+
+        .mall-name {
+            font-size: 0.88rem;
+            color: #777;
+            margin-bottom: 8px;
+        }
+
+        .promo-title {
+            font-size: clamp(0.92rem, 1.15vw, 1.02rem);
+            font-weight: 600;
+            color: #333;
+            margin-bottom: 10px;
+            min-height: 42px;
+        }
+
+        .discount-box {
+            background: linear-gradient(135deg, #fff1f0, #ffe8e5);
+            border: 1px solid #ffd2cc;
+            border-radius: 12px;
+            padding: 12px 10px;
+            text-align: center;
+            margin: 8px 0 12px 0;
+        }
+
+        .discount-label {
+            font-size: 0.72rem;
+            letter-spacing: 0.6px;
+            color: #a32018;
+            font-weight: 600;
+        }
+
+        .discount-value {
+            font-size: clamp(1.15rem, 1.6vw, 1.4rem);
+            font-weight: 800;
+            color: #b42318;
+            line-height: 1.25;
+            margin-top: 2px;
+        }
+
+        .meta-text {
+            font-size: 0.82rem;
+            color: #555;
+            margin: 2px 0;
+        }
+
+        .status-text {
+            font-size: 0.84rem;
+            font-weight: 600;
+            margin-top: 6px;
+        }
+
+        /* Filter box */
+        .filter-box {
+            background: white;
+            border: 1px solid #f0e4e1;
+            border-radius: 14px;
+            padding: 12px 16px;
+            margin-bottom: 18px;
+            box-shadow: 0 2px 8px rgba(180, 60, 40, 0.05);
+        }
+
+        /* Hide Streamlit default padding a bit */
+        .block-container {
+            padding-top: 1.5rem;
+            padding-bottom: 2rem;
+        }
+
+        /* Button */
+        .stLinkButton > a {
+            border-radius: 10px !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+# ================== SUPABASE ==================
 def get_supabase_config() -> tuple[str, str]:
-    """
-    Ambil konfigurasi dari Streamlit Secrets atau environment variables.
-
-    Format Streamlit secrets yang didukung:
-        [supabase]
-        url = "https://xxxx.supabase.co"
-        key = "..."
-
-    Alternatif:
-        SUPABASE_URL = "..."
-        SUPABASE_KEY = "..."
-    """
     url = None
     key = None
 
@@ -87,24 +218,17 @@ def get_supabase_config() -> tuple[str, str]:
 
 
 def get_supabase_headers(key: str) -> dict:
-    """
-    Legacy anon/service_role JWT memerlukan Authorization Bearer.
-    API key baru sb_secret_/sb_publishable_ dikirim melalui apikey.
-    """
     headers = {
         "apikey": key,
         "Accept": "application/json",
     }
-
     if key.startswith("eyJ"):
         headers["Authorization"] = f"Bearer {key}"
-
     return headers
 
 
 @st.cache_data(ttl=60, show_spinner=False)
 def fetch_all_promos() -> list[dict]:
-    """Ambil seluruh record, termasuk jika jumlahnya lebih dari 1.000."""
     url, key = get_supabase_config()
     endpoint = f"{url}/rest/v1/{TABLE_NAME}"
     headers = get_supabase_headers(key)
@@ -131,9 +255,7 @@ def fetch_all_promos() -> list[dict]:
                 timeout=30,
             )
         except requests.RequestException as exc:
-            raise RuntimeError(
-                f"Gagal menghubungi Supabase: {exc}"
-            ) from exc
+            raise RuntimeError(f"Gagal menghubungi Supabase: {exc}") from exc
 
         if not response.ok:
             raise RuntimeError(
@@ -143,9 +265,7 @@ def fetch_all_promos() -> list[dict]:
         try:
             rows = response.json()
         except ValueError as exc:
-            raise RuntimeError(
-                "Respons Supabase bukan JSON yang valid."
-            ) from exc
+            raise RuntimeError("Respons Supabase bukan JSON yang valid.") from exc
 
         if not isinstance(rows, list):
             raise RuntimeError(
@@ -162,6 +282,7 @@ def fetch_all_promos() -> list[dict]:
     return all_rows
 
 
+# ================== HELPERS ==================
 def format_date(value) -> str:
     if value is None or value == "":
         return "Tidak disebutkan"
@@ -185,7 +306,6 @@ def parse_date(value):
 
 
 def promo_status(row: dict) -> tuple[str, str]:
-    """Tanggal kosong tidak otomatis dianggap sebagai promo aktif."""
     today = now_wib().date()
     start = parse_date(row.get("tanggal_mulai"))
     end = parse_date(row.get("tanggal_berakhir"))
@@ -197,7 +317,7 @@ def promo_status(row: dict) -> tuple[str, str]:
         return "Akan datang", "🔵"
 
     if start is None or end is None:
-        return "Masa berlaku perlu diverifikasi", "🟠"
+        return "Perlu diverifikasi", "🟠"
 
     return "Sedang berlangsung", "🟢"
 
@@ -216,90 +336,76 @@ def valid_http_url(value) -> bool:
     return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
+# ================== CARD ==================
 def render_promo_card(row: dict):
     tenant = safe_text(row.get("tenant"), "Tenant tidak disebutkan")
     mall = safe_text(row.get("mal"), "Mall tidak disebutkan")
     title = safe_text(row.get("judul_promo"), "Promo tanpa judul")
-    discount = safe_text(
-        row.get("diskon_penawaran"),
-        "Lihat detail promo",
-    )
-    source = safe_text(
-        row.get("nama_sumber"),
-        "Sumber tidak disebutkan",
-    )
+    discount = safe_text(row.get("diskon_penawaran"), "Lihat detail promo")
+    source = safe_text(row.get("nama_sumber"), "Sumber tidak disebutkan")
     source_url = row.get("url_sumber")
     status, status_icon = promo_status(row)
 
-    with st.container(border=True):
-        st.subheader(tenant)
-        st.caption(f"🏬 {mall}")
-        st.markdown(f"**{title}**")
+    safe_discount = escape(discount)
+    safe_tenant = escape(tenant)
+    safe_mall = escape(mall)
+    safe_title = escape(title)
+    safe_source = escape(source)
 
-        # Escape teks dari database sebelum ditampilkan sebagai HTML.
-        safe_discount = escape(discount)
-        st.markdown(
-            f"""
-            <div style="
-                background: #fff1f0;
-                border: 1px solid #ffd6d2;
-                border-radius: 10px;
-                padding: 12px;
-                margin: 8px 0;
-                text-align: center;
-            ">
-                <div style="font-size: 12px; color: #8f1d14;">
-                    PENAWARAN DISKON
-                </div>
-                <div style="
-                    font-size: 22px;
-                    font-weight: 700;
-                    color: #b42318;
-                ">
-                    {safe_discount}
-                </div>
+    card_html = f"""
+    <div class="promo-card">
+        <div>
+            <div class="tenant-name">{safe_tenant}</div>
+            <div class="mall-name">🏬 {safe_mall}</div>
+            <div class="promo-title">{safe_title}</div>
+
+            <div class="discount-box">
+                <div class="discount-label">PENAWARAN DISKON</div>
+                <div class="discount-value">{safe_discount}</div>
             </div>
-            """,
-            unsafe_allow_html=True,
-        )
 
-        st.caption(
-            f"📅 Mulai: {format_date(row.get('tanggal_mulai'))}"
-        )
-        st.caption(
-            f"📅 Berakhir: {format_date(row.get('tanggal_berakhir'))}"
-        )
-        st.caption(f"{status_icon} {status}")
-        st.caption(f"🔎 Sumber: {source}")
+            <div class="meta-text">📅 Mulai: {format_date(row.get('tanggal_mulai'))}</div>
+            <div class="meta-text">📅 Berakhir: {format_date(row.get('tanggal_berakhir'))}</div>
+            <div class="status-text">{status_icon} {status}</div>
+            <div class="meta-text">🔎 Sumber: {safe_source}</div>
+        </div>
+    </div>
+    """
+    st.markdown(card_html, unsafe_allow_html=True)
 
-        if valid_http_url(source_url):
-            st.link_button(
-                "Lihat Sumber Promo ↗",
-                str(source_url).strip(),
-                use_container_width=True,
-            )
-        else:
-            st.caption("URL sumber belum tersedia.")
+    if valid_http_url(source_url):
+        st.link_button(
+            "Lihat Sumber Promo ↗",
+            str(source_url).strip(),
+            use_container_width=True,
+        )
+    else:
+        st.caption("URL sumber belum tersedia.")
 
 
 # ================== DASHBOARD ==================
 def main():
-    st.title("🛍️ Promo Diskon Bekasi")
-    st.caption(
-        "AI Shopping Intelligence — Know the real price before you buy"
+    inject_custom_css()
+
+    # Header
+    st.markdown('<div class="main-title">🛍️ Promo Diskon Bekasi</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="sub-caption">AI Shopping Intelligence — Know the real price before you buy</div>',
+        unsafe_allow_html=True,
     )
-    st.caption(
-        f"Data dari Supabase · Diperbarui: {now_wib():%d-%m-%Y %H:%M} WIB"
+    st.markdown(
+        f'<div class="sub-caption">Data dari Supabase · Diperbarui: {now_wib():%d-%m-%Y %H:%M} WIB</div>',
+        unsafe_allow_html=True,
     )
 
-    left, right = st.columns([5, 1])
-    with left:
-        st.header("Seluruh Promo Diskon")
-    with right:
+    # Refresh
+    col_refresh = st.columns([6, 1])
+    with col_refresh[1]:
         if st.button("🔄 Refresh", use_container_width=True):
             fetch_all_promos.clear()
             st.rerun()
 
+    # Fetch data
     try:
         with st.spinner("Mengambil seluruh promo dari Supabase..."):
             promos = fetch_all_promos()
@@ -315,18 +421,20 @@ def main():
         st.info("Belum ada data promo di tabel_diskon Supabase.")
         st.stop()
 
-    # Default menampilkan semua mall dan seluruh promo.
+    # Filter Mall
     malls = sorted({
         str(row.get("mal")).strip()
         for row in promos
         if row.get("mal") and str(row.get("mal")).strip()
     })
 
+    st.markdown('<div class="filter-box">', unsafe_allow_html=True)
     selected_mall = st.selectbox(
-        "Filter berdasarkan mall",
+        "🏬 Filter berdasarkan Mall",
         options=["Semua Mall"] + malls,
         index=0,
     )
+    st.markdown('</div>', unsafe_allow_html=True)
 
     displayed_promos = promos
     if selected_mall != "Semua Mall":
@@ -335,37 +443,29 @@ def main():
             if str(row.get("mal") or "").strip() == selected_mall
         ]
 
+    # Metrics
     active_count = sum(
-        1
-        for row in displayed_promos
+        1 for row in displayed_promos
         if promo_status(row)[0] == "Sedang berlangsung"
     )
 
-    metric1, metric2, metric3 = st.columns(3)
-    metric1.metric("Total Promo", len(displayed_promos))
-    metric2.metric("Sedang Berlangsung", active_count)
-    metric3.metric(
-        "Status Lain / Perlu Verifikasi",
-        len(displayed_promos) - active_count,
-    )
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Total Promo", len(displayed_promos))
+    m2.metric("Sedang Berlangsung", active_count)
+    m3.metric("Status Lain / Perlu Verifikasi", len(displayed_promos) - active_count)
 
-    st.divider()
+    st.markdown("### 🔥 Daftar Promo")
+    st.caption(f"Menampilkan {len(displayed_promos)} promo")
 
     if not displayed_promos:
         st.info("Tidak ada promo untuk mall yang dipilih.")
         st.stop()
 
-    # Tampilkan semua record dalam card tiga kolom.
+    # Cards - 3 kolom, ukuran seragam
     columns_per_row = 3
-    for start_index in range(
-        0,
-        len(displayed_promos),
-        columns_per_row,
-    ):
-        cols = st.columns(columns_per_row)
-        batch = displayed_promos[
-            start_index:start_index + columns_per_row
-        ]
+    for start_index in range(0, len(displayed_promos), columns_per_row):
+        cols = st.columns(columns_per_row, gap="medium")
+        batch = displayed_promos[start_index:start_index + columns_per_row]
 
         for col, promo in zip(cols, batch):
             with col:
