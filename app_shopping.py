@@ -90,27 +90,36 @@ def fetch_all_promos():
 
 # ---------- Statistik pengunjung ----------
 def catat_dan_ambil_statistik():
-    """Return (total, hari_ini) atau (None, None) jika tabel belum dibuat."""
     if "session_id" not in st.session_state:
         st.session_state.session_id = str(uuid.uuid4())
     url, key = get_supabase_config()
     endpoint = f"{url}/rest/v1/{VISITOR_TABLE}"
     try:
         if not st.session_state.get("kunjungan_tercatat"):
-            requests.post(endpoint, timeout=15,
-                headers=headers(key, {"Content-Type":"application/json",
-                                      "Prefer":"resolution=ignore-duplicates"}),
+            r = requests.post(endpoint, timeout=15,
+                headers=headers(key, {"Content-Type": "application/json",
+                                      "Prefer": "resolution=ignore-duplicates"}),
                 json={"session_id": st.session_state.session_id,
                       "tanggal": now_wib().date().isoformat()})
+            if not r.ok:
+                st.error(f"Gagal mencatat kunjungan: HTTP {r.status_code} - {r.text[:500]}")
+                return None, None
             st.session_state.kunjungan_tercatat = True
+
         def hitung(params):
             r = requests.get(endpoint, timeout=15, params=params,
-                headers=headers(key, {"Prefer":"count=exact","Range":"0-0"}))
-            return int(r.headers.get("content-range","/0").split("/")[-1]) if r.ok else None
-        total = hitung({"select":"id"})
-        hari_ini = hitung({"select":"id","tanggal":f"eq.{now_wib().date().isoformat()}"})
+                headers=headers(key, {"Prefer": "count=exact", "Range": "0-0"}))
+            if not r.ok:
+                st.error(f"Gagal menghitung pengunjung: HTTP {r.status_code} - {r.text[:500]}")
+                return None
+            return int(r.headers.get("content-range", "/0").split("/")[-1])
+
+        total = hitung({"select": "id"})
+        hari_ini = hitung({"select": "id",
+                           "tanggal": f"eq.{now_wib().date().isoformat()}"})
         return total, hari_ini
-    except Exception:
+    except Exception as exc:
+        st.error(f"Statistik pengunjung error: {exc}")
         return None, None
 
 # ---------- Helpers & card ----------
