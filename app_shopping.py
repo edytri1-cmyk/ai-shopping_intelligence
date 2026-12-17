@@ -10,37 +10,104 @@ DB_PATH = "promos.db"
 st.set_page_config(page_title="Diskon Bekasi Hari Ini", page_icon="🛍️", layout="wide")
 
 # ================== DATABASE ==================
-def init_db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS promos (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            mall TEXT,
-            tenant TEXT,
-            title TEXT,
-            description TEXT,
-            discount TEXT,
-            start_date TEXT,
-            end_date TEXT,
-            source TEXT,
-            source_url TEXT,
-            image_url TEXT,
-            validated_at TEXT,
-            is_active INTEGER DEFAULT 1
-        )
-    """)
-    conn.commit()
-    conn.close()
+# ================== KONEKSI POSTGRESQL ==================
+def get_engine():
+    """Membuat SQLAlchemy engine (lebih stabil daripada pure psycopg2)"""
+    if "postgres" in st.secrets:  # Streamlit Cloud
+        conf = st.secrets["postgres"]
+        url = f"postgresql+psycopg2://{conf['user']}:{conf['password']}@{conf['host']}:{conf['port']}/{conf['dbname']}"
+    else:  # Lokal
+        url = f"postgresql+psycopg2://{os.getenv('DB_USER')}:{os.getenv('DB_PASSWORD')}@{os.getenv('DB_HOST')}:{os.getenv('DB_PORT')}/{os.getenv('DB_NAME')}"
+    
+    return create_engine(url, pool_pre_ping=True)
 
-def get_active_promos():
-    conn = sqlite3.connect(DB_PATH)
-    today = date.today().isoformat()
-    df = pd.read_sql_query(
-        "SELECT * FROM promos WHERE end_date >= ? AND is_active = 1 ORDER BY end_date ASC",
-        conn, params=(today,)
-    )
-    conn.close()
+def init_db():
+    """Membuat tabel jika belum ada"""
+    engine = get_engine()
+    with engine.connect() as conn:
+        conn.execute(text("""
+            CREATE TABLE IF NOT EXISTS promos (
+                id SERIAL PRIMARY KEY,
+                mall VARCHAR(100) NOT NULL,
+                tenant VARCHAR(150),
+                title VARCHAR(255) NOT NULL,
+                description TEXT,
+                discount VARCHAR(100),
+                start_date DATE,
+                end_date DATE,
+                source VARCHAR(255),
+                source_url TEXT,
+                image_url TEXT,
+                validated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                is_active BOOLEAN DEFAULT TRUE,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        """))
+        conn.commit()
+        
+        # Index untuk performa
+        conn.execute(text("CREATE INDEX IF NOT EXISTS idx_promos_end_date ON promos(end_date);"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS idx_promos_mall ON promos(mall);"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS idx_promos_active ON promos(is_active);"))
+        conn.commit()
+
+def get_active_promos(selected_malls=None):
+    """Ambil promo yang masih aktif hari ini"""
+    engine = get_engine()
+    today = date.today()
+    
+    query = """
+        SELECT * FROM promos 
+        WHERE end_date >= :today 
+          AND is_active = TRUE
+    """
+    params = {"today": today}
+    
+    if selected_malls:
+        query += " AND mall = ANY(:malls)"
+        params["malls"] = selected_malls
+    
+    query += " ORDER BY end_date ASC, validated_at DESC"
+    
+    df = pd.read_sql(text(query), engine, params=params)
     return df
+
+def get_all_promos(selected_malls=None):
+    engine = get_engine()
+    query = "SELECT * FROM promos"
+    params = {}
+    
+    if selected_malls:
+        query += " WHERE mall = ANY(:malls)"
+        params["malls"] = selected_malls
+    
+    query += " ORDER BY validated_at DESC"
+    
+    df = pd.read_sql(text(query), engine, params=params)
+    return df
+
+def insert_promo(promo: dict):
+    """Insert satu promo baru"""
+    engine = get_engine()
+    with engine.connect() as conn:
+        conn.execute(text("""
+            INSERT INTO promos 
+            (mall, tenant, title, description, discount, start_date, end_date, source, source_url, image_url, validated_at)
+            VALUES 
+            (:mall, :tenant, :title, :description, :discount, :start_date, :end_date, :source, :source_url, :image_url, :validated_at)
+        """), promo)
+        conn.commit()
+
+def deactivate_expired():
+    """Nonaktifkan promo yang sudah lewat (bisa dijalankan terjadwal)"""
+    engine = get_engine()
+    with engine.connect() as conn:
+        conn.execute(text("""
+            UPDATE promos 
+            SET is_active = FALSE 
+            WHERE end_date < CURRENT_DATE AND is_active = TRUE
+        """))
+        conn.commit()
 
 def get_all_promos():
     conn = sqlite3.connect(DB_PATH)
