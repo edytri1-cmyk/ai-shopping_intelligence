@@ -7,7 +7,7 @@ import streamlit as st
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
 
-from ai_fetch import search_promos
+from ai_fetch import format_promo_message, search_promos
 
 # ================== CONFIG ==================
 st.set_page_config(page_title="Diskon Bekasi Hari Ini", page_icon="🛍️", layout="wide")
@@ -31,6 +31,48 @@ def now_wib() -> datetime:
 
 def today_wib() -> date:
     return datetime.now(WIB).date()
+
+
+def normalize_py_date(value):
+    """Konversi berbagai tipe tanggal/NaT/NaN menjadi datetime.date atau None."""
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, pd.Timestamp):
+        return value.date()
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        try:
+            return date.fromisoformat(s[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def normalize_str(value, max_len: int | None = None) -> str | None:
+    """Konversi nilai aman ke string (atau None jika kosong/NaN)."""
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    s = str(value).strip()
+    if not s:
+        return None
+    return s[:max_len] if max_len else s
 
 
 # ================== KONEKSI POSTGRESQL ==================
@@ -59,7 +101,6 @@ def get_engine():
     if missing:
         raise RuntimeError(f"Konfigurasi database belum lengkap: {', '.join(missing)}")
 
-    # URL.create aman untuk password berisi karakter khusus seperti @ : /
     url = URL.create(
         "postgresql+psycopg2",
         username=conf["user"],
@@ -169,8 +210,32 @@ def get_secret(name: str):
 
 
 def promo_exists(promo: dict) -> bool:
-    query = "SELECT 1 FROM promos WHERE mall = :mall AND title = :title AND source_url = :source_url"
-    return not read_query(query, {k: promo[k] for k in ("mall", "title", "source_url")}).empty
+    mall_val = normalize_str(promo.get("mall"), 100) or ""
+    title_val = normalize_str(promo.get("title"), 255) or ""
+    url_val = normalize_str(promo.get("source_url")) or ""
+
+    query = """
+        SELECT 1 FROM promos
+        WHERE mall = :mall
+          AND title = :title
+          AND COALESCE(source_url, '') = :source_url
+        LIMIT 1
+    """
+    return not read_query(
+        query,
+        {"mall": mall_val, "title": title_val, "source_url": url_val},
+    ).empty
+
+
+def _extract_promos_list(raw_result) -> list[dict]:
+    """Dukung return search_promos() baik berupa dict baru maupun list lama."""
+    if isinstance(raw_result, dict):
+        items = raw_result.get("promos") or []
+    elif isinstance(raw_result, list):
+        items = raw_result
+    else:
+        items = []
+    return [item for item in items if isinstance(item, dict)]
 
 
 def admin_panel():
@@ -186,21 +251,60 @@ def admin_panel():
         if st.button("🔎 Cari promo"):
             with st.spinner("AI sedang mencari..."):
                 try:
-                    st.session_state.drafts = search_promos(api_key, mall, today_wib())
+                    raw_res = search_promos(api_key, mall, today_wib())
+                    promos = _extract_promos_list(raw_res)
+                    st.session_state.drafts = promos
+                    st.session_state.draft_meta = raw_res if isinstance(raw_res, dict) else {}
                 except Exception as e:
                     st.session_state.pop("drafts", None)
+                    st.session_state.pop("draft_meta", None)
                     st.error(f"Pencarian gagal: {e}")
                     return
 
+        meta = st.session_state.get("draft_meta") or {}
+        if meta:
+            level, msg = format_promo_message(mall, meta)
+            if level == "error":
+                st.error(msg)
+            elif level == "warning":
+                st.warning(msg)
+            elif level in {"info", "cache"}:
+                st.info(msg)
+            else:
+                st.success(msg)
+
         if "drafts" not in st.session_state:
             return
-        if not st.session_state.drafts:
-            st.info("AI tidak menemukan promo dengan sumber yang jelas.")
+
+        drafts = st.session_state.drafts
+        if not drafts:
+            if not meta:
+                st.info("AI tidak menemukan promo dengan sumber yang jelas.")
             return
 
         st.write("Buka tiap URL, perbaiki data bila perlu, lalu centang yang benar.")
-        table = pd.DataFrame(st.session_state.drafts)
+        base_cols = [
+            "mall",
+            "tenant",
+            "title",
+            "description",
+            "discount",
+            "start_date",
+            "end_date",
+            "source",
+            "source_url",
+        ]
+        normalized_rows = []
+        for item in drafts:
+            row_dict = {col: item.get(col) for col in base_cols}
+            row_dict["mall"] = normalize_str(row_dict.get("mall"), 100) or mall
+            row_dict["start_date"] = normalize_py_date(row_dict.get("start_date"))
+            row_dict["end_date"] = normalize_py_date(row_dict.get("end_date"))
+            normalized_rows.append(row_dict)
+
+        table = pd.DataFrame(normalized_rows, columns=base_cols)
         table.insert(0, "setujui", False)
+
         edited = st.data_editor(
             table,
             hide_index=True,
@@ -214,14 +318,35 @@ def admin_panel():
 
         if st.button("💾 Simpan yang dicentang"):
             saved = skipped = 0
-            for row in edited[edited["setujui"]].to_dict("records"):
-                row.pop("setujui")
-                row = {k: (None if pd.isna(v) else v) for k, v in row.items()}
-                if not row["title"] or not row["end_date"] or promo_exists(row):
+            approved_df = edited[edited["setujui"] == True]  # noqa: E712
+
+            for row in approved_df.to_dict("records"):
+                title_val = normalize_str(row.get("title"), 255)
+                end_val = normalize_py_date(row.get("end_date"))
+                start_val = normalize_py_date(row.get("start_date"))
+                mall_val = normalize_str(row.get("mall"), 100) or mall
+
+                payload = {
+                    "mall": mall_val,
+                    "tenant": normalize_str(row.get("tenant"), 150),
+                    "title": title_val,
+                    "description": normalize_str(row.get("description")),
+                    "discount": normalize_str(row.get("discount"), 100),
+                    "start_date": start_val,
+                    "end_date": end_val,
+                    "source": normalize_str(row.get("source"), 255),
+                    "source_url": normalize_str(row.get("source_url")),
+                    "image_url": "",
+                    "validated_at": now_wib(),
+                }
+
+                if not title_val or not end_val or promo_exists(payload):
                     skipped += 1
                     continue
-                insert_promo({**row, "image_url": "", "validated_at": now_wib()})
+
+                insert_promo(payload)
                 saved += 1
+
             st.success(f"{saved} disimpan, {skipped} dilewati (tanpa judul/tanggal akhir, atau sudah ada).")
 
 
@@ -245,7 +370,6 @@ def load_sample_data():
             "image_url": "",
             "validated_at": now_wib(),
         },
-        # Tambahkan lebih banyak sample di sini
     ]
     for sample in samples:
         insert_promo(sample)
