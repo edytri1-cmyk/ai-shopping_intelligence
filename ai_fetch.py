@@ -1,4 +1,4 @@
-"""Cari promo lewat Groq dengan cache TTL dan fallback saat rate limit / gagal."""
+"""Cari promo lewat Groq dengan cache TTL, fallback, status sumber, dan helper pemanggil."""
 from datetime import date, datetime, timedelta
 import hashlib
 import json
@@ -16,6 +16,17 @@ MODEL = "openai/gpt-oss-20b"  # kuota terpisah dari gpt-oss-120b
 CACHE_DIR = Path(".cache/promo_groq")
 DEFAULT_TTL_HOURS = 12
 MAX_FINDINGS_CHARS = 4500
+
+CACHE_STATUSES = {
+    "cache_fresh",
+    "cache_stale_rate_limit",
+    "cache_stale_error",
+    "cache_stale_empty_live",
+}
+ERROR_NO_CACHE_STATUSES = {
+    "rate_limit_no_cache",
+    "error_no_cache",
+}
 
 
 def _cache_path(mall: str, today: date, model: str = MODEL, cache_dir: Path = CACHE_DIR) -> Path:
@@ -72,6 +83,27 @@ def _is_rate_limit(exc: Exception) -> bool:
     return status_code == 429 or "429" in str(exc) or "rate_limit" in str(exc).lower()
 
 
+def _build_result(
+    promos: list[dict],
+    source_status: str,
+    *,
+    is_live_groq: bool = False,
+    error_type: str | None = None,
+    error_message: str | None = None,
+    fetched_at: str | None = None,
+    cache_file: Path | None = None,
+) -> dict:
+    return {
+        "promos": promos,
+        "source_status": source_status,
+        "is_live_groq": is_live_groq,
+        "error_type": error_type,
+        "error_message": error_message,
+        "fetched_at": fetched_at,
+        "cache_file": str(cache_file) if cache_file else None,
+    }
+
+
 def search_promos(
     api_key: str,
     mall: str,
@@ -81,14 +113,21 @@ def search_promos(
     cache_dir: Path = CACHE_DIR,
     force_refresh: bool = False,
     pause_seconds: float = 1.5,
-) -> list[dict]:
+) -> dict:
     """Cari promo dengan prioritas: cache fresh -> Groq API -> cache stale (fallback)."""
     cache_file = _cache_path(mall, today, MODEL, cache_dir)
     cached_record = _load_cache(cache_file)
 
     # 1. Gunakan cache jika masih dalam masa berlaku (TTL)
     if not force_refresh and _is_fresh(cached_record, ttl_hours):
-        return _deserialize_promos(cached_record.get("promos") or [], mall, today)
+        promos = _deserialize_promos(cached_record.get("promos") or [], mall, today)
+        return _build_result(
+            promos,
+            "cache_fresh",
+            is_live_groq=False,
+            fetched_at=cached_record.get("fetched_at"),
+            cache_file=cache_file,
+        )
 
     client = Groq(api_key=api_key, timeout=120)
 
@@ -111,7 +150,24 @@ def search_promos(
         )
         findings = (search.choices[0].message.content or "").strip()
         if not findings:
-            return _deserialize_promos(cached_record.get("promos") or [], mall, today) if cached_record else []
+            if cached_record and cached_record.get("promos"):
+                stale_promos = _deserialize_promos(cached_record["promos"], mall, today)
+                return _build_result(
+                    stale_promos,
+                    "cache_stale_empty_live",
+                    is_live_groq=True,
+                    error_type="EmptyFindings",
+                    error_message="Hasil pencarian Groq kosong; memakai cache tersimpan.",
+                    fetched_at=cached_record.get("fetched_at"),
+                    cache_file=cache_file,
+                )
+            return _build_result(
+                [],
+                "groq_live_empty",
+                is_live_groq=True,
+                fetched_at=datetime.now().isoformat(),
+                cache_file=cache_file,
+            )
 
         if pause_seconds > 0:
             time.sleep(pause_seconds)
@@ -134,6 +190,7 @@ def search_promos(
         )
         raw_json = json.loads(extract.choices[0].message.content or "{}")
         cleaned = clean(raw_json, mall, today)
+        now_iso = datetime.now().isoformat()
 
         # Simpan hasil valid ke cache (serialisasi date ke ISO string)
         serializable_promos = [
@@ -150,27 +207,49 @@ def search_promos(
                 "mall": mall,
                 "date": today.isoformat(),
                 "model": MODEL,
-                "fetched_at": datetime.now().isoformat(),
+                "fetched_at": now_iso,
                 "promos": serializable_promos,
             },
         )
-        return cleaned
+        return _build_result(
+            cleaned,
+            "groq_live",
+            is_live_groq=True,
+            fetched_at=now_iso,
+            cache_file=cache_file,
+        )
 
     except Exception as exc:
+        err_type = "RateLimitError" if _is_rate_limit(exc) else type(exc).__name__
+        err_msg = str(exc)
+
         # Fallback 1: pakai cache lama (meski sudah melewati TTL) jika tersedia
         if cached_record and cached_record.get("promos"):
-            if _is_rate_limit(exc):
-                print(f"[WARN] Rate limit 429 untuk '{mall}', memakai cache tersimpan.")
-            else:
-                print(f"[WARN] Gagal fetch '{mall}' ({exc}), memakai cache tersimpan.")
-            return _deserialize_promos(cached_record["promos"], mall, today)
+            stale_promos = _deserialize_promos(cached_record["promos"], mall, today)
+            status = "cache_stale_rate_limit" if _is_rate_limit(exc) else "cache_stale_error"
+            print(f"[WARN] {status} untuk '{mall}' ({err_type}): memakai cache tersimpan.")
+            return _build_result(
+                stale_promos,
+                status,
+                is_live_groq=False,
+                error_type=err_type,
+                error_message=err_msg,
+                fetched_at=cached_record.get("fetched_at"),
+                cache_file=cache_file,
+            )
 
-        # Fallback 2: jika tidak ada cache sama sekali, kembalikan list kosong aman
-        if _is_rate_limit(exc):
-            print(f"[WARN] Rate limit 429 untuk '{mall}' dan belum ada cache.")
-        else:
-            print(f"[WARN] Gagal fetch '{mall}' ({exc}) tanpa cache.")
-        return []
+        # Fallback 2: tanpa cache
+        status = "rate_limit_no_cache" if _is_rate_limit(exc) else "error_no_cache"
+        print(f"[WARN] {status} untuk '{mall}' ({err_type}): {err_msg}")
+        return _build_result(
+            [],
+            status,
+            is_live_groq=False,
+            error_type=err_type,
+            error_message=err_msg,
+            fetched_at=cached_record.get("fetched_at") if cached_record else None,
+            cache_file=cache_file,
+        )
 
 
 def parse_date(value):
@@ -202,3 +281,85 @@ def clean(data: dict, mall: str, today: date) -> list[dict]:
             "source_url": url,
         })
     return results
+
+
+def format_promo_message(mall: str, res: dict) -> tuple[str, str]:
+    """Kembalikan (level, pesan) yang dibedakan antara error API Groq, cache, dan kosong live."""
+    status = res.get("source_status", "error_no_cache")
+    promos = res.get("promos") or []
+    fetched_at = res.get("fetched_at")
+    err_type = res.get("error_type") or "UnknownError"
+    err_msg = res.get("error_message") or ""
+
+    if status in ERROR_NO_CACHE_STATUSES:
+        if status == "rate_limit_no_cache":
+            return (
+                "error",
+                f"Error API Groq (Rate Limit 429) untuk {mall} dan belum ada cache. Detail: {err_msg}",
+            )
+        return (
+            "error",
+            f"Error API Groq ({err_type}) untuk {mall} dan belum ada cache. Detail: {err_msg}",
+        )
+
+    if status == "groq_live_empty":
+        return (
+            "info",
+            f"Terhubung live ke Groq, namun tidak ditemukan promo aktif dengan sumber jelas untuk {mall}.",
+        )
+
+    if status in CACHE_STATUSES:
+        time_label = f" (cache diambil: {fetched_at})" if fetched_at else ""
+        if status == "cache_fresh":
+            if promos:
+                return ("cache", f"Data dari cache aktif untuk {mall}{time_label} ({len(promos)} promo).")
+            return ("cache", f"Data dari cache aktif kosong untuk {mall}{time_label}.")
+
+        reason = f" karena {err_type}" if res.get("error_type") else ""
+        if promos:
+            return (
+                "warning",
+                f"Data dari cache lama (fallback{reason}) untuk {mall}{time_label} ({len(promos)} promo); pembaruan live gagal.",
+            )
+        return (
+            "warning",
+            f"Pembaruan live gagal{reason} untuk {mall} dan cache lama tidak memiliki promo aktif.",
+        )
+
+    if status == "groq_live":
+        return (
+            "success",
+            f"Berhasil memuat {len(promos)} promo terbaru langsung dari Groq (live).",
+        )
+
+    return ("warning", f"Status tidak dikenal ({status}) untuk {mall}.")
+
+
+def run_promo_lookup(
+    api_key: str,
+    mall: str,
+    today: date | None = None,
+    *,
+    ttl_hours: int = DEFAULT_TTL_HOURS,
+    cache_dir: Path = CACHE_DIR,
+    force_refresh: bool = False,
+    pause_seconds: float = 1.5,
+) -> dict:
+    """Jalankan search_promos() dan sertakan level + pesan yang siap dipakai pemanggil."""
+    target_date = today or date.today()
+    res = search_promos(
+        api_key=api_key,
+        mall=mall,
+        today=target_date,
+        ttl_hours=ttl_hours,
+        cache_dir=cache_dir,
+        force_refresh=force_refresh,
+        pause_seconds=pause_seconds,
+    )
+    level, message = format_promo_message(mall, res)
+    return {
+        "level": level,
+        "message": message,
+        "promos": res.get("promos") or [],
+        "raw": res,
+    }
