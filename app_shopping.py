@@ -1,33 +1,77 @@
-from datetime import datetime
-import json
-from typing import Any
+import os
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-import psycopg2
-from psycopg2.extras import RealDictCursor
 import streamlit as st
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import URL
 
 # ================== CONFIG ==================
-DB_PATH = "promos.db"
 st.set_page_config(page_title="Diskon Bekasi Hari Ini", page_icon="🛍️", layout="wide")
+
+WIB = ZoneInfo("Asia/Jakarta")
+
+# Sesuaikan daftar mall di sini
+MALLS = {
+    "Pakuwon Mall Bekasi": {},
+    "Summarecon Mall Bekasi": {},
+    "Grand Metropolitan Mall": {},
+    "Metropolitan Mall Bekasi": {},
+    "Mega Bekasi Hypermall": {},
+}
+
+
+def now_wib() -> datetime:
+    """Waktu WIB tanpa info zona, cocok untuk kolom TIMESTAMP."""
+    return datetime.now(WIB).replace(tzinfo=None)
+
+
+def today_wib() -> date:
+    return datetime.now(WIB).date()
 
 
 # ================== KONEKSI POSTGRESQL ==================
+def get_db_config() -> dict:
+    """Ambil konfigurasi dari st.secrets, atau environment variable jika lokal."""
+    try:
+        if "postgres" in st.secrets:  # Streamlit Cloud
+            return dict(st.secrets["postgres"])
+    except FileNotFoundError:  # secrets.toml tidak ada
+        pass
+
+    return {
+        "user": os.getenv("DB_USER"),
+        "password": os.getenv("DB_PASSWORD"),
+        "host": os.getenv("DB_HOST", "localhost"),
+        "port": os.getenv("DB_PORT", "5432"),
+        "dbname": os.getenv("DB_NAME"),
+    }
+
+
+@st.cache_resource
 def get_engine():
-    """Membuat SQLAlchemy engine (lebih stabil daripada pure psycopg2)"""
-    if "postgres" in st.secrets:  # Streamlit Cloud
-        conf = st.secrets["postgres"]
-        url = f"postgresql+psycopg2://{conf['user']}:{conf['password']}@{conf['host']}:{conf['port']}/{conf['dbname']}"
-    else:  # Lokal
-        url = f"postgresql+psycopg2://{os.getenv('DB_USER')}:{os.getenv('DB_PASSWORD')}@{os.getenv('DB_HOST')}:{os.getenv('DB_PORT')}/{os.getenv('DB_NAME')}"
-    
+    """Membuat SQLAlchemy engine (sekali saja, lalu dipakai ulang)."""
+    conf = get_db_config()
+    missing = [k for k in ("user", "password", "dbname") if not conf.get(k)]
+    if missing:
+        raise RuntimeError(f"Konfigurasi database belum lengkap: {', '.join(missing)}")
+
+    # URL.create aman untuk password berisi karakter khusus seperti @ : /
+    url = URL.create(
+        "postgresql+psycopg2",
+        username=conf["user"],
+        password=str(conf["password"]),
+        host=conf["host"],
+        port=int(conf["port"]),
+        database=conf["dbname"],
+    )
     return create_engine(url, pool_pre_ping=True)
 
+
 def init_db():
-    """Membuat tabel jika belum ada"""
-    engine = get_engine()
-    with engine.connect() as conn:
+    """Membuat tabel dan index jika belum ada."""
+    with get_engine().begin() as conn:
         conn.execute(text("""
             CREATE TABLE IF NOT EXISTS promos (
                 id SERIAL PRIMARY KEY,
@@ -46,81 +90,78 @@ def init_db():
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
         """))
-        conn.commit()
-        
-        # Index untuk performa
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_promos_end_date ON promos(end_date);"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_promos_mall ON promos(mall);"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_promos_active ON promos(is_active);"))
-        conn.commit()
+
+
+def read_query(query: str, params: dict) -> pd.DataFrame:
+    with get_engine().connect() as conn:
+        return pd.read_sql(text(query), conn, params=params)
+
 
 def get_active_promos(selected_malls=None):
-    """Ambil promo yang masih aktif hari ini"""
-    engine = get_engine()
-    today = date.today()
-    
+    """Ambil promo yang sudah mulai dan belum berakhir hari ini."""
     query = """
-        SELECT * FROM promos 
-        WHERE end_date >= :today 
+        SELECT * FROM promos
+        WHERE end_date >= :today
+          AND (start_date IS NULL OR start_date <= :today)
           AND is_active = TRUE
     """
-    params = {"today": today}
-    
+    params = {"today": today_wib()}
+
     if selected_malls:
         query += " AND mall = ANY(:malls)"
-        params["malls"] = selected_malls
-    
+        params["malls"] = list(selected_malls)
+
     query += " ORDER BY end_date ASC, validated_at DESC"
-    
-    df = pd.read_sql(text(query), engine, params=params)
-    return df
+    return read_query(query, params)
+
 
 def get_all_promos(selected_malls=None):
-    engine = get_engine()
     query = "SELECT * FROM promos"
     params = {}
-    
+
     if selected_malls:
         query += " WHERE mall = ANY(:malls)"
-        params["malls"] = selected_malls
-    
+        params["malls"] = list(selected_malls)
+
     query += " ORDER BY validated_at DESC"
-    
-    df = pd.read_sql(text(query), engine, params=params)
-    return df
+    return read_query(query, params)
+
 
 def insert_promo(promo: dict):
-    """Insert satu promo baru"""
-    engine = get_engine()
-    with engine.connect() as conn:
+    """Insert satu promo baru."""
+    with get_engine().begin() as conn:
         conn.execute(text("""
-            INSERT INTO promos 
-            (mall, tenant, title, description, discount, start_date, end_date, source, source_url, image_url, validated_at)
-            VALUES 
-            (:mall, :tenant, :title, :description, :discount, :start_date, :end_date, :source, :source_url, :image_url, :validated_at)
+            INSERT INTO promos
+            (mall, tenant, title, description, discount, start_date, end_date,
+             source, source_url, image_url, validated_at)
+            VALUES
+            (:mall, :tenant, :title, :description, :discount, :start_date, :end_date,
+             :source, :source_url, :image_url, :validated_at)
         """), promo)
-        conn.commit()
+
 
 def deactivate_expired():
-    """Nonaktifkan promo yang sudah lewat (bisa dijalankan terjadwal)"""
-    engine = get_engine()
-    with engine.connect() as conn:
-        conn.execute(text("""
-            UPDATE promos 
-            SET is_active = FALSE 
-            WHERE end_date < CURRENT_DATE AND is_active = TRUE
-        """))
-        conn.commit()
+    """Nonaktifkan promo yang sudah lewat (bisa dijalankan terjadwal)."""
+    with get_engine().begin() as conn:
+        conn.execute(
+            text("""
+                UPDATE promos
+                SET is_active = FALSE
+                WHERE end_date < :today AND is_active = TRUE
+            """),
+            {"today": today_wib()},
+        )
 
-def get_all_promos():
-    conn = sqlite3.connect(DB_PATH)
-    df = pd.read_sql_query("SELECT * FROM promos ORDER BY validated_at DESC", conn)
-    conn.close()
-    return df
 
 # ================== MOCK DATA (untuk demo) ==================
 def load_sample_data():
-    """Jalankan sekali untuk mengisi data contoh"""
+    """Isi data contoh. Dilewati jika tabel sudah berisi data."""
+    if not get_all_promos().empty:
+        return
+
     samples = [
         {
             "mall": "Pakuwon Mall Bekasi",
@@ -133,31 +174,30 @@ def load_sample_data():
             "source": "Instagram @pakuwonmallbekasi",
             "source_url": "https://www.instagram.com/pakuwonmallbekasi/",
             "image_url": "",
-            "validated_at": datetime.now().isoformat()
+            "validated_at": now_wib(),
         },
         # Tambahkan lebih banyak sample di sini
     ]
-    conn = sqlite3.connect(DB_PATH)
-    for s in samples:
-        conn.execute("""
-            INSERT INTO promos (mall, tenant, title, description, discount, start_date, end_date, source, source_url, image_url, validated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (s["mall"], s["tenant"], s["title"], s["description"], s["discount"],
-              s["start_date"], s["end_date"], s["source"], s["source_url"], s["image_url"], s["validated_at"]))
-    conn.commit()
-    conn.close()
+    for sample in samples:
+        insert_promo(sample)
+
 
 # ================== UI ==================
 def main():
-    init_db()
-    
     st.title("🛍️ Diskon Bekasi Hari Ini")
-    st.caption(f"Powered by PostgreSQL | Update: {datetime.now().strftime('%d %B %Y %H:%M')} WIB")
+    st.caption(f"Powered by PostgreSQL | Update: {now_wib():%d %B %Y %H:%M} WIB")
+
+    try:
+        init_db()
+        # load_sample_data()  # hapus tanda # untuk mengisi data contoh
+    except Exception as e:
+        st.error(f"Gagal terhubung ke database: {e}")
+        st.stop()
 
     with st.sidebar:
         st.header("Filter")
-        selected_mall = st.multiselect("Pilih Mall", options=list(MALLS.keys()))
-        
+        selected_mall = st.multiselect("Pilih Mall", options=list(MALLS))
+
         if st.button("🔄 Refresh & Validasi Data"):
             with st.spinner("Memvalidasi promo..."):
                 deactivate_expired()
@@ -166,23 +206,27 @@ def main():
 
     # === Kartu Promo Aktif ===
     st.header("🔥 Promo Aktif Hari Ini")
-    df_active = get_active_promos(selected_mall if selected_mall else None)
+    df_active = get_active_promos(selected_mall)
 
     if df_active.empty:
         st.info("Belum ada promo aktif yang tervalidasi.")
     else:
         cols = st.columns(3)
-        for idx, row in df_active.iterrows():
-            with cols[idx % 3]:
+        for i, (_, row) in enumerate(df_active.iterrows()):
+            with cols[i % 3]:
                 with st.container(border=True):
-                    st.markdown(f"### {row['tenant']}")
+                    st.markdown(f"### {row['tenant'] or row['mall']}")
                     st.caption(f"**{row['mall']}**")
                     st.write(f"**{row['title']}**")
-                    st.write(row['description'] or "")
-                    st.markdown(f"**Diskon:** `{row['discount']}`")
+                    st.write(row["description"] or "")
+                    st.markdown(f"**Diskon:** `{row['discount'] or '-'}`")
                     st.markdown(f"Berlaku s/d: **{row['end_date']}**")
-                    st.caption(f"Sumber: {row['source']}")
-                    if row.get('source_url'):
-                        st.link_button("Lihat Sumber", row['source_url'])
+                    st.caption(f"Sumber: {row['source'] or '-'}")
+                    if row["source_url"]:
+                        st.link_button("Lihat Sumber", row["source_url"])
 
     st.divider()
+
+
+if __name__ == "__main__":
+    main()
