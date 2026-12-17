@@ -30,135 +30,79 @@ def inject_custom_css():
     st.markdown(
         """
         <style>
-        /* ===== GLOBAL ===== */
-        html, body, [class*="css"] {
-            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-        }
-
         .stApp {
-            background: linear-gradient(180deg, #fff7f5 0%, #fffaf8 40%, #ffffff 100%);
+            background: linear-gradient(180deg, #fff8f6 0%, #ffffff 50%, #fffafa 100%);
         }
 
-        /* Header */
-        .main-title {
-            font-size: clamp(1.6rem, 2.5vw, 2.2rem);
-            font-weight: 800;
-            color: #1f1f1f;
-            margin-bottom: 0.2rem;
-        }
-
-        .sub-caption {
-            font-size: clamp(0.85rem, 1.2vw, 1rem);
-            color: #666;
-            margin-bottom: 0.3rem;
-        }
-
-        /* Metric cards */
-        div[data-testid="stMetric"] {
+        /* Card seragam */
+        div[data-testid="stVerticalBlockBorderWrapper"] {
             background: white;
-            border: 1px solid #f0e4e1;
-            border-radius: 14px;
-            padding: 12px 16px;
-            box-shadow: 0 2px 8px rgba(180, 60, 40, 0.06);
-        }
-
-        /* Promo Card */
-        .promo-card {
-            background: #ffffff;
-            border: 1px solid #f0e0dc;
-            border-radius: 16px;
-            padding: 18px 16px 16px 16px;
-            min-height: 370px;
+            border: 1px solid #f0e0dc !important;
+            border-radius: 16px !important;
+            box-shadow: 0 4px 12px rgba(180, 60, 40, 0.08);
+            min-height: 390px;
             height: 100%;
-            box-shadow: 0 4px 14px rgba(180, 60, 40, 0.07);
-            transition: all 0.2s ease;
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
+            padding: 8px 4px;
         }
 
-        .promo-card:hover {
-            transform: translateY(-3px);
-            box-shadow: 0 8px 20px rgba(180, 60, 40, 0.12);
-        }
-
-        .tenant-name {
-            font-size: clamp(1.05rem, 1.4vw, 1.25rem);
+        /* Judul tenant */
+        .tenant-title {
+            font-size: 1.15rem;
             font-weight: 700;
-            color: #222;
+            color: #1f1f1f;
             margin-bottom: 2px;
             line-height: 1.3;
         }
 
-        .mall-name {
-            font-size: 0.88rem;
+        .mall-text {
+            font-size: 0.86rem;
             color: #777;
             margin-bottom: 8px;
         }
 
         .promo-title {
-            font-size: clamp(0.92rem, 1.15vw, 1.02rem);
+            font-size: 0.95rem;
             font-weight: 600;
             color: #333;
             margin-bottom: 10px;
-            min-height: 42px;
+            min-height: 44px;
         }
 
+        /* Kotak diskon */
         .discount-box {
-            background: linear-gradient(135deg, #fff1f0, #ffe8e5);
+            background: linear-gradient(135deg, #fff1f0, #ffe9e6);
             border: 1px solid #ffd2cc;
             border-radius: 12px;
             padding: 12px 10px;
             text-align: center;
-            margin: 8px 0 12px 0;
+            margin: 6px 0 12px 0;
         }
 
         .discount-label {
             font-size: 0.72rem;
-            letter-spacing: 0.6px;
             color: #a32018;
             font-weight: 600;
+            letter-spacing: 0.5px;
         }
 
         .discount-value {
-            font-size: clamp(1.15rem, 1.6vw, 1.4rem);
+            font-size: 1.25rem;
             font-weight: 800;
             color: #b42318;
-            line-height: 1.25;
-            margin-top: 2px;
+            margin-top: 3px;
+            line-height: 1.3;
         }
 
         .meta-text {
-            font-size: 0.82rem;
+            font-size: 0.83rem;
             color: #555;
-            margin: 2px 0;
+            margin: 3px 0;
         }
 
-        .status-text {
-            font-size: 0.84rem;
+        .status-badge {
+            font-size: 0.85rem;
             font-weight: 600;
             margin-top: 6px;
-        }
-
-        /* Filter box */
-        .filter-box {
-            background: white;
-            border: 1px solid #f0e4e1;
-            border-radius: 14px;
-            padding: 12px 16px;
-            margin-bottom: 18px;
-            box-shadow: 0 2px 8px rgba(180, 60, 40, 0.05);
-        }
-
-        /* Hide Streamlit default padding a bit */
-        .block-container {
-            padding-top: 1.5rem;
-            padding-bottom: 2rem;
-        }
-
-        /* Button */
-        .stLinkButton > a {
-            border-radius: 10px !important;
         }
         </style>
         """,
@@ -346,41 +290,43 @@ def render_promo_card(row: dict):
     source_url = row.get("url_sumber")
     status, status_icon = promo_status(row)
 
-    safe_discount = escape(discount)
-    safe_tenant = escape(tenant)
-    safe_mall = escape(mall)
-    safe_title = escape(title)
-    safe_source = escape(source)
+    # Gunakan container agar ukuran card lebih konsisten
+    with st.container(border=True):
+        # Judul
+        st.markdown(f'<div class="tenant-title">{escape(tenant)}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="mall-text">🏬 {escape(mall)}</div>', unsafe_allow_html=True)
+        
+        # Judul Promo
+        st.markdown(f'<div class="promo-title">{escape(title)}</div>', unsafe_allow_html=True)
 
-    card_html = f"""
-    <div class="promo-card">
-        <div>
-            <div class="tenant-name">{safe_tenant}</div>
-            <div class="mall-name">🏬 {safe_mall}</div>
-            <div class="promo-title">{safe_title}</div>
-
+        # Kotak Diskon
+        st.markdown(
+            f"""
             <div class="discount-box">
                 <div class="discount-label">PENAWARAN DISKON</div>
-                <div class="discount-value">{safe_discount}</div>
+                <div class="discount-value">{escape(discount)}</div>
             </div>
-
-            <div class="meta-text">📅 Mulai: {format_date(row.get('tanggal_mulai'))}</div>
-            <div class="meta-text">📅 Berakhir: {format_date(row.get('tanggal_berakhir'))}</div>
-            <div class="status-text">{status_icon} {status}</div>
-            <div class="meta-text">🔎 Sumber: {safe_source}</div>
-        </div>
-    </div>
-    """
-    st.markdown(card_html, unsafe_allow_html=True)
-
-    if valid_http_url(source_url):
-        st.link_button(
-            "Lihat Sumber Promo ↗",
-            str(source_url).strip(),
-            use_container_width=True,
+            """,
+            unsafe_allow_html=True,
         )
-    else:
-        st.caption("URL sumber belum tersedia.")
+
+        # Info tanggal & status
+        st.markdown(f'<div class="meta-text">📅 Mulai: {format_date(row.get("tanggal_mulai"))}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="meta-text">📅 Berakhir: {format_date(row.get("tanggal_berakhir"))}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="status-badge">{status_icon} {status}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="meta-text">🔎 Sumber: {escape(source)}</div>', unsafe_allow_html=True)
+
+        st.write("")  # sedikit spasi
+
+        # Tombol sumber
+        if valid_http_url(source_url):
+            st.link_button(
+                "Lihat Sumber Promo ↗",
+                str(source_url).strip(),
+                use_container_width=True,
+            )
+        else:
+            st.caption("URL sumber belum tersedia")
 
 
 # ================== DASHBOARD ==================
