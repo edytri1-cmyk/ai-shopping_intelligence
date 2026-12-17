@@ -7,6 +7,8 @@ import streamlit as st
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL
 
+from ai_fetch import search_promos
+
 # ================== CONFIG ==================
 st.set_page_config(page_title="Diskon Bekasi Hari Ini", page_icon="🛍️", layout="wide")
 
@@ -156,6 +158,73 @@ def deactivate_expired():
         )
 
 
+# ================== ADMIN: CARI PROMO DENGAN AI ==================
+def get_secret(name: str):
+    try:
+        if name in st.secrets:
+            return st.secrets[name]
+    except FileNotFoundError:
+        pass
+    return os.getenv(name)
+
+
+def promo_exists(promo: dict) -> bool:
+    query = "SELECT 1 FROM promos WHERE mall = :mall AND title = :title AND source_url = :source_url"
+    return not read_query(query, {k: promo[k] for k in ("mall", "title", "source_url")}).empty
+
+
+def admin_panel():
+    api_key, admin_password = get_secret("GROQ_API_KEY"), get_secret("ADMIN_PASSWORD")
+    with st.expander("🔐 Admin: cari promo dengan AI"):
+        if not api_key or not admin_password:
+            st.warning("Isi GROQ_API_KEY dan ADMIN_PASSWORD di Secrets.")
+            return
+        if st.text_input("Password admin", type="password") != admin_password:
+            return
+
+        mall = st.selectbox("Mall yang dicari", list(MALLS))
+        if st.button("🔎 Cari promo"):
+            with st.spinner("AI sedang mencari..."):
+                try:
+                    st.session_state.drafts = search_promos(api_key, mall, today_wib())
+                except Exception as e:
+                    st.session_state.pop("drafts", None)
+                    st.error(f"Pencarian gagal: {e}")
+                    return
+
+        if "drafts" not in st.session_state:
+            return
+        if not st.session_state.drafts:
+            st.info("AI tidak menemukan promo dengan sumber yang jelas.")
+            return
+
+        st.write("Buka tiap URL, perbaiki data bila perlu, lalu centang yang benar.")
+        table = pd.DataFrame(st.session_state.drafts)
+        table.insert(0, "setujui", False)
+        edited = st.data_editor(
+            table,
+            hide_index=True,
+            disabled=["mall"],
+            column_config={
+                "start_date": st.column_config.DateColumn("start_date"),
+                "end_date": st.column_config.DateColumn("end_date"),
+                "source_url": st.column_config.LinkColumn("source_url"),
+            },
+        )
+
+        if st.button("💾 Simpan yang dicentang"):
+            saved = skipped = 0
+            for row in edited[edited["setujui"]].to_dict("records"):
+                row.pop("setujui")
+                row = {k: (None if pd.isna(v) else v) for k, v in row.items()}
+                if not row["title"] or not row["end_date"] or promo_exists(row):
+                    skipped += 1
+                    continue
+                insert_promo({**row, "image_url": "", "validated_at": now_wib()})
+                saved += 1
+            st.success(f"{saved} disimpan, {skipped} dilewati (tanpa judul/tanggal akhir, atau sudah ada).")
+
+
 # ================== MOCK DATA (untuk demo) ==================
 def load_sample_data():
     """Isi data contoh. Dilewati jika tabel sudah berisi data."""
@@ -201,8 +270,9 @@ def main():
         if st.button("🔄 Refresh & Validasi Data"):
             with st.spinner("Memvalidasi promo..."):
                 deactivate_expired()
-                # Nanti panggil fungsi fetch di sini
                 st.success("Selesai!")
+
+    admin_panel()
 
     # === Kartu Promo Aktif ===
     st.header("🔥 Promo Aktif Hari Ini")
