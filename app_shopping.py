@@ -173,6 +173,29 @@ def valid_url(v):
     p = urlparse(str(v).strip()) if v else None
     return bool(p and p.scheme in ("http","https") and p.netloc)
 
+def deduplikasi_promo(promos):
+    """Data isinya sama tapi id beda: tampilkan id terbesar saja."""
+    def kunci(row):
+        return tuple(
+            safe(row.get(kolom), "").strip().lower()
+            for kolom in ("tenant", "mal", "judul_promo",
+                          "diskon_penawaran", "tanggal_mulai",
+                          "tanggal_berakhir", "url_sumber")
+        )
+    def nilai_id(row):
+        try:
+            return int(row.get("id"))
+        except (TypeError, ValueError):
+            return -1
+    terpilih = {}
+    for row in promos:
+        k = kunci(row)
+        if k not in terpilih or nilai_id(row) > nilai_id(terpilih[k]):
+            terpilih[k] = row
+    return sorted(terpilih.values(),
+                  key=lambda r: (str(r.get("tanggal_berakhir") or "9999-12-31"),
+                                 safe(r.get("tenant"), "").lower()))
+
 def render_promo_card(row):
     status, icon = promo_status(row)
     with st.container(border=True):
@@ -211,6 +234,10 @@ def main():
 
     # Sembunyikan promo yang sudah berakhir sebelum hari ini
     promos = [r for r in promos if not promo_sudah_berakhir(r)]
+
+    # Data duplikat: tampilkan id terbesar / terakhir masuk saja
+    promos = deduplikasi_promo(promos)
+
     if not promos:
         st.info("Tidak ada promo yang masih berlaku saat ini."); st.stop()
 
