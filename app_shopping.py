@@ -1,417 +1,140 @@
-from datetime import datetime
-import json
-from typing import Any
-from zoneinfo import ZoneInfo
-
-import pandas as pd
-import psycopg2
-from psycopg2.extras import RealDictCursor
 import streamlit as st
+import pandas as pd
+from datetime import datetime, date
+import sqlite3
+import json
+from pathlib import Path
 
-WIB = ZoneInfo("Asia/Jakarta")
+# ================== CONFIG ==================
+DB_PATH = "promos.db"
+st.set_page_config(page_title="Diskon Bekasi Hari Ini", page_icon="🛍️", layout="wide")
 
-st.set_page_config(
-    page_title="AI Shopping Intelligence",
-    page_icon="🏷️",
-    layout="wide",
-    initial_sidebar_state="collapsed",
-)
-
-# CSS responsif untuk desktop & mobile
-st.markdown(
-    """
-    <style>
-        .block-container {
-            padding-top: 1.4rem;
-            padding-bottom: 2.5rem;
-            max-width: 1280px;
-        }
-        .promo-card {
-            border: 1px solid #e2e8f0;
-            border-radius: 12px;
-            padding: 16px;
-            background-color: #ffffff;
-            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
-            margin-bottom: 14px;
-        }
-        .promo-header {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-            align-items: center;
-            margin-bottom: 8px;
-        }
-        .badge {
-            display: inline-block;
-            padding: 3px 9px;
-            border-radius: 999px;
-            font-size: 11px;
-            font-weight: 700;
-            letter-spacing: 0.3px;
-        }
-        .badge-seg {
-            background-color: #f1f5f9;
-            color: #334155;
-        }
-        .price-main {
-            font-size: 20px;
-            font-weight: 800;
-            color: #0f172a;
-            margin: 6px 0 2px 0;
-        }
-        .price-sub {
-            font-size: 12px;
-            color: #64748b;
-            margin-bottom: 8px;
-        }
-        .promo-meta {
-            font-size: 12.5px;
-            color: #334155;
-            line-height: 1.5;
-        }
-        @media (max-width: 640px) {
-            .price-main {
-                font-size: 18px;
-            }
-        }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
-
-def format_idr(amount: Any) -> str:
-  if amount is None or pd.isna(amount):
-    return "-"
-  val = float(amount)
-  return f"Rp{val:,.0f}".replace(",", ".")
-
-
-def get_db_connection():
-  cfg = st.secrets["postgres"]
-  return psycopg2.connect(
-      host=cfg["host"],
-      port=int(cfg.get("port", 5432)),
-      dbname=cfg["dbname"],
-      user=cfg["user"],
-      password=cfg["password"],
-      sslmode=cfg.get("sslmode", "require"),
-      connect_timeout=10,
-  )
-
-
-def run_ttl_and_expiry_maintenance() -> dict[str, int]:
-  """
-  Memvalidasi masa berlaku promo (valid_until) dan batas kesegaran data (expires_at).
-  Promo yang kedaluwarsa diubah menjadi EXPIRED, yang melewati TTL diubah menjadi NEEDS_CONFIRMATION,
-  dan dicatat ke audit_logs.
-  """
-  stats = {"expired": 0, "needs_confirmation": 0}
-  conn = get_db_connection()
-  try:
-    with conn:
-      with conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("""
-                    UPDATE offers
-                    SET trust_status = 'EXPIRED', updated_at = NOW()
-                    WHERE trust_status = 'VERIFIED'
-                      AND valid_until <= NOW()
-                    RETURNING offer_id, trust_status, estimated_final_price;
-                """)
-        expired_rows = cur.fetchall()
-        stats["expired"] = len(expired_rows)
-        for row in expired_rows:
-          cur.execute(
-              """
-                            INSERT INTO audit_logs (entity_type, entity_id, action, actor_type, actor_id, old_value, new_value)
-                            VALUES ('Offer', %s, 'EXPIRE', 'SYSTEM', 'TTL_ENGINE',
-                                    %s::jsonb, %s::jsonb);
-                        """,
-              (
-                  str(row["offer_id"]),
-                  json.dumps({"trust_status": "VERIFIED"}),
-                  json.dumps(
-                      {"trust_status": "EXPIRED", "reason": "valid_until_passed"}
-                  ),
-              ),
-          )
-
-        cur.execute("""
-                    UPDATE offers
-                    SET trust_status = 'NEEDS_CONFIRMATION', updated_at = NOW()
-                    WHERE trust_status = 'VERIFIED'
-                      AND valid_until > NOW()
-                      AND expires_at <= NOW()
-                    RETURNING offer_id;
-                """)
-        ttl_rows = cur.fetchall()
-        stats["needs_confirmation"] = len(ttl_rows)
-        for row in ttl_rows:
-          cur.execute(
-              """
-                            INSERT INTO audit_logs (entity_type, entity_id, action, actor_type, actor_id, old_value, new_value)
-                            VALUES ('Offer', %s, 'TTL_EXCEEDED', 'SYSTEM', 'TTL_ENGINE',
-                                    %s::jsonb, %s::jsonb);
-                        """,
-              (
-                  str(row["offer_id"]),
-                  json.dumps({"trust_status": "VERIFIED"}),
-                  json.dumps({
-                      "trust_status": "NEEDS_CONFIRMATION",
-                      "reason": "expires_at_passed",
-                  }),
-              ),
-          )
-  finally:
-    conn.close()
-  return stats
-
-
-@st.cache_data(ttl=120)
-def fetch_active_verified_offers(_refresh_tick: int = 0) -> pd.DataFrame:
-  """
-  Mengambil seluruh promo resmi yang berstatus VERIFIED dan sedang aktif berjalan
-  berdasarkan rentang waktu valid_from..valid_until serta belum melewati expires_at.
-  """
-  query = """
-        SELECT
-            o.offer_id::text AS offer_id,
-            o.promo_program_type,
-            o.target_segment,
-            o.promo_mechanic,
-            o.promo_code,
-            o.min_order_qty,
-            o.normal_price_claimed,
-            o.observed_price,
-            o.median_30d_price,
-            o.estimated_final_price,
-            o.currency,
-            o.offer_url,
-            o.valid_from,
-            o.valid_until,
-            o.last_verified_at,
-            o.expires_at,
-            o.trust_status,
-            p.product_name,
-            p.brand,
-            p.category,
-            p.model_number,
-            p.specification,
-            pr.principal_name,
-            pr.principal_type,
-            pr.official_domain
-        FROM offers o
-        JOIN products p ON o.product_id = p.product_id
-        JOIN principals pr ON o.principal_id = pr.principal_id
-        WHERE o.trust_status = 'VERIFIED'
-          AND pr.domain_verified = TRUE
-          AND NOW() BETWEEN o.valid_from AND o.valid_until
-          AND NOW() < o.expires_at
-        ORDER BY o.updated_at DESC;
-    """
-  conn = get_db_connection()
-  try:
-    df = pd.read_sql_query(query, conn)
-  finally:
-    conn.close()
-  return df
-
-
-def submit_complaint(
-    offer_id: str, reported_price: float | None, notes: str
-) -> None:
-  conn = get_db_connection()
-  try:
-    with conn:
-      with conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute(
-            """
-                    INSERT INTO complaints (offer_id, reported_price, notes, status)
-                    VALUES (%s, %s, %s, 'RECEIVED')
-                    RETURNING complaint_id;
-                """,
-            (offer_id, reported_price, notes.strip()),
+# ================== DATABASE ==================
+def init_db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS promos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            mall TEXT,
+            tenant TEXT,
+            title TEXT,
+            description TEXT,
+            discount TEXT,
+            start_date TEXT,
+            end_date TEXT,
+            source TEXT,
+            source_url TEXT,
+            image_url TEXT,
+            validated_at TEXT,
+            is_active INTEGER DEFAULT 1
         )
-        comp = cur.fetchone()
-        cur.execute(
-            """
-                    INSERT INTO audit_logs (entity_type, entity_id, action, actor_type, actor_id, new_value)
-                    VALUES ('Complaint', %s, 'CREATE', 'USER', 'STREAMLIT_USER', %s::jsonb);
-                """,
-            (
-                str(comp["complaint_id"]),
-                json.dumps({
-                    "offer_id": offer_id,
-                    "reported_price": reported_price,
-                    "notes": notes.strip(),
-                }),
-            ),
-        )
-  finally:
+    """)
+    conn.commit()
     conn.close()
 
-
-@st.dialog("Laporkan Ketidaksesuaian Promo")
-def open_complaint_dialog(offer_row: pd.Series):
-  st.write(
-      f"**Produk:** {offer_row['product_name']} ({offer_row['principal_name']})"
-  )
-  st.caption(
-      f"Offer ID: `{offer_row['offer_id']}` | Harga terpantau:"
-      f" {format_idr(offer_row['estimated_final_price'])}"
-  )
-  with st.form("complaint_form", clear_on_submit=True):
-    rep_price = st.number_input(
-        "Harga yang Anda temukan di situs prinsipal (Rp, opsional)",
-        min_value=0.0,
-        step=1000.0,
-        value=0.0,
+def get_active_promos():
+    conn = sqlite3.connect(DB_PATH)
+    today = date.today().isoformat()
+    df = pd.read_sql_query(
+        "SELECT * FROM promos WHERE end_date >= ? AND is_active = 1 ORDER BY end_date ASC",
+        conn, params=(today,)
     )
-    notes = st.text_area(
-        "Jelaskan ketidaksesuaian (misal: kode promo tidak berlaku, promo sudah"
-        " berakhir, syarat MOQ berbeda)",
-        placeholder="Contoh: Kode promo tidak aktif saat checkout di situs resmi.",
-    )
-    submitted = st.form_submit_button("Kirim Laporan")
-    if submitted:
-      if not notes.strip():
-        st.warning("Mohon isi penjelasan ketidaksesuaian terlebih dahulu.")
-      else:
-        submit_complaint(
-            offer_id=str(offer_row["offer_id"]),
-            reported_price=rep_price if rep_price > 0 else None,
-            notes=notes,
-        )
-        st.success("Laporan tercatat. Status penawaran akan diperiksa ulang.")
-        st.rerun()
+    conn.close()
+    return df
 
+def get_all_promos():
+    conn = sqlite3.connect(DB_PATH)
+    df = pd.read_sql_query("SELECT * FROM promos ORDER BY validated_at DESC", conn)
+    conn.close()
+    return df
 
-def render_offer_card(row: pd.Series, idx: int):
-  seg_label = (
-      "B2B KORPORASI" if row["target_segment"] == "B2B_CORPORATE" else "B2C"
-  )
+# ================== MOCK DATA (untuk demo) ==================
+def load_sample_data():
+    """Jalankan sekali untuk mengisi data contoh"""
+    samples = [
+        {
+            "mall": "Pakuwon Mall Bekasi",
+            "tenant": "Adidas",
+            "title": "End of Season Sale 2026",
+            "description": "Diskon 10% - 50% tanpa minimum pembelian",
+            "discount": "10%-50%",
+            "start_date": "2026-12-07",
+            "end_date": "2027-01-10",
+            "source": "Instagram @pakuwonmallbekasi",
+            "source_url": "https://www.instagram.com/pakuwonmallbekasi/",
+            "image_url": "",
+            "validated_at": datetime.now().isoformat()
+        },
+        # Tambahkan lebih banyak sample di sini
+    ]
+    conn = sqlite3.connect(DB_PATH)
+    for s in samples:
+        conn.execute("""
+            INSERT INTO promos (mall, tenant, title, description, discount, start_date, end_date, source, source_url, image_url, validated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (s["mall"], s["tenant"], s["title"], s["description"], s["discount"],
+              s["start_date"], s["end_date"], s["source"], s["source_url"], s["image_url"], s["validated_at"]))
+    conn.commit()
+    conn.close()
 
-  obs_price = float(row["observed_price"])
-  med_price = (
-      float(row["median_30d_price"])
-      if pd.notna(row["median_30d_price"])
-      else None
-  )
-  comp_text = ""
-  if med_price and med_price > 0:
-    diff_pct = ((med_price - obs_price) / med_price) * 100
-    if diff_pct > 0:
-      comp_text = (
-          f" • {diff_pct:.1f}% lebih rendah dari median 30 hari"
-          f" ({format_idr(med_price)})"
-      )
-    else:
-      comp_text = f" • Median 30 hari: {format_idr(med_price)}"
-
-  until_dt = pd.to_datetime(row["valid_until"]).astimezone(WIB)
-  ttl_dt = pd.to_datetime(row["expires_at"]).astimezone(WIB)
-  code_info = (
-      f" • Kode: <code>{row['promo_code']}</code>"
-      if pd.notna(row["promo_code"]) and row["promo_code"]
-      else ""
-  )
-  moq_info = (
-      f" • Min. order (MOQ): <b>{int(row['min_order_qty'])}</b>"
-      if int(row["min_order_qty"]) > 1
-      else ""
-  )
-
-  st.markdown(
-      f"""
-        <div class="promo-card">
-            <div class="promo-header">
-                <span class="badge badge-seg">{seg_label}</span>
-                <span class="badge badge-seg">✅ VERIFIED</span>
-            </div>
-            <div style="font-weight:700; font-size:16px; color:#0f172a;">{row['product_name']}</div>
-            <div class="price-sub">Prinsipal Resmi: <b>{row['principal_name']}</b> ({row['official_domain']}) • Kategori: {row['category']}</div>
-            <div class="price-main">{format_idr(row['estimated_final_price'])}</div>
-            <div class="price-sub">Mekanisme: {row['promo_mechanic']}{code_info}{moq_info}{comp_text}</div>
-            <div class="promo-meta">
-                🕒 Berlaku s.d.: <b>{until_dt.strftime('%d %b %Y %H:%M WIB')}</b><br>
-                🔎 Kesegaran data (TTL) s.d.: {ttl_dt.strftime('%H:%M WIB')}
-            </div>
-        </div>
-        """,
-      unsafe_allow_html=True,
-  )
-
-  c1, c2 = st.columns([2, 1])
-  with c1:
-    st.link_button("Buka Situs Resmi", row["offer_url"], use_container_width=True)
-  with c2:
-    if st.button(
-        "Laporkan", key=f"report_{row['offer_id']}_{idx}", use_container_width=True
-    ):
-      open_complaint_dialog(row)
-
-
-def render_offers_grid(df_subset: pd.DataFrame, empty_message: str):
-  if df_subset.empty:
-    st.info(empty_message)
-    return
-
-  cols = st.columns(3)
-  for idx, (_, row) in enumerate(df_subset.iterrows()):
-    with cols[idx % 3]:
-      render_offer_card(row, idx)
-
-
+# ================== UI ==================
 def main():
-  if "refresh_tick" not in st.session_state:
-    st.session_state.refresh_tick = 0
-  if "last_refresh_wib" not in st.session_state:
-    st.session_state.last_refresh_wib = datetime.now(WIB).strftime(
-        "%d %b %Y, %H:%M:%S WIB"
+    init_db()
+    
+    st.title("🛍️ Diskon Bekasi Hari Ini")
+    st.caption(f"Update terakhir: {datetime.now().strftime('%d %B %Y %H:%M')} WIB | Cakupan: Bekasi saja")
+
+    # Sidebar
+    with st.sidebar:
+        st.header("Filter & Tools")
+        selected_mall = st.multiselect("Pilih Mall", options=list(MALLS.keys()))
+        if st.button("🔄 Refresh Data (Cari Promo Baru)"):
+            with st.spinner("Sedang mencari promo terbaru..."):
+                # TODO: Panggil fungsi fetch_promos() di sini
+                st.success("Data diperbarui! (saat ini masih menggunakan data sample)")
+        
+        st.markdown("---")
+        st.subheader("Telegram Update")
+        st.info("Join channel: @DiskonBekasiUpdate\natau ketik /start di bot @DiskonBekasiBot")
+
+    # === BAGIAN 1: Kartu Promo Aktif Hari Ini ===
+    st.header("🔥 Promo Aktif Hari Ini (Tervalidasi)")
+    
+    df_active = get_active_promos()
+    if selected_mall:
+        df_active = df_active[df_active["mall"].isin(selected_mall)]
+
+    if df_active.empty:
+        st.warning("Belum ada promo aktif yang tervalidasi hari ini.")
+    else:
+        # Tampilkan sebagai kartu (3 kolom)
+        cols = st.columns(3)
+        for idx, row in df_active.iterrows():
+            with cols[idx % 3]:
+                with st.container(border=True):
+                    st.subheader(f"{row['tenant']}")
+                    st.caption(f"**{row['mall']}**")
+                    st.markdown(f"**{row['title']}**")
+                    st.write(row['description'])
+                    st.markdown(f"💰 **Diskon:** {row['discount']}")
+                    st.markdown(f"📅 Berlaku s/d: **{row['end_date']}**")
+                    st.caption(f"Sumber: {row['source']}")
+                    if row['source_url']:
+                        st.markdown(f"[Lihat Sumber]({row['source_url']})")
+
+    st.markdown("---")
+
+    # === BAGIAN 2: Seluruh Promo / Produk ===
+    st.header("📋 Semua Promo & Produk")
+    df_all = get_all_promos()
+    if selected_mall:
+        df_all = df_all[df_all["mall"].isin(selected_mall)]
+    
+    st.dataframe(
+        df_all[["mall", "tenant", "title", "discount", "start_date", "end_date", "source"]],
+        use_container_width=True,
+        hide_index=True
     )
-
-  col_title, col_action = st.columns([4.5, 1.5])
-  with col_title:
-    st.title("🏷️ AI Shopping Intelligence")
-    st.caption(
-        "Know the real price before you buy — Seluruh Promo Resmi Aktif •"
-        f" Sinkronisasi: {st.session_state.last_refresh_wib}"
-    )
-  with col_action:
-    st.write("")
-    if st.button("🔄 Refresh Promo", type="primary", use_container_width=True):
-      try:
-        maint = run_ttl_and_expiry_maintenance()
-        st.session_state.refresh_tick += 1
-        st.session_state.last_refresh_wib = datetime.now(WIB).strftime(
-            "%d %b %Y, %H:%M:%S WIB"
-        )
-        st.cache_data.clear()
-        st.toast(
-            "Promo diperbarui! Kedaluwarsa:"
-            f" {maint['expired']}, Perlu cek ulang TTL:"
-            f" {maint['needs_confirmation']}"
-        )
-        st.rerun()
-      except Exception as exc:
-        st.error(f"Gagal memperbarui promo: {exc}")
-
-  try:
-    df_active = fetch_active_verified_offers(st.session_state.refresh_tick)
-  except Exception as exc:
-    st.error(
-        "Koneksi ke database PostgreSQL gagal. Periksa"
-        f" `.streamlit/secrets.toml` dan jaringan. Detail: {exc}"
-    )
-    st.stop()
-
-  st.metric("Total Promo Aktif", len(df_active))
-  st.divider()
-
-  render_offers_grid(
-      df_active, "Belum ada program promo resmi aktif saat ini."
-  )
-
 
 if __name__ == "__main__":
-  main()
+    main()
