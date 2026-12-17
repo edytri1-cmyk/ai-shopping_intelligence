@@ -132,17 +132,22 @@ def search_promos(
     client = Groq(api_key=api_key, timeout=120)
 
     try:
-        # Langkah 1: cari di web
+        # Langkah 1: cari di web (prioritaskan promo per tenant, abaikan event & kartu member mal)
         search = client.chat.completions.create(
             model=MODEL,
             reasoning_effort="low",  # hemat token
             messages=[{
                 "role": "user",
                 "content": (
-                    f"Hari ini {today.isoformat()}. Cari promo diskon yang sedang berlaku di {mall}. "
-                    "Utamakan situs resmi mall atau tenant, lalu berita. Untuk tiap promo tulis: "
-                    "nama tenant, judul, besar diskon, tanggal mulai, tanggal berakhir, nama sumber, "
-                    "dan URL sumber. Maksimal 5 promo. Jangan mengarang. Jika tidak disebutkan, tulis 'tidak disebutkan'."
+                    f"Hari ini {today.isoformat()}. Cari promo diskon spesifik milik TENANT atau BRAND "
+                    f"(seperti F&B, restoran, kafe, fashion, ritel, kecantikan, atau hiburan) yang sedang berlaku di {mall}. "
+                    "WAJIB ABAIKAN: event/festival mal, grand prize, lucky draw/undian, lomba/challenge, "
+                    "promo kartu member/loyalty card mal, atau promo umum 'semua tenant'. "
+                    "Setiap item HARUS merujuk ke satu nama tenant/brand yang jelas dan spesifik. "
+                    "Utamakan promo tenant di gerai mal tersebut atau situs/akun resmi tenant/sumber terpercaya. "
+                    "Untuk tiap promo tulis: nama tenant spesifik, judul promo, besar diskon/penawaran, "
+                    "tanggal mulai, tanggal berakhir, nama sumber, dan URL sumber. "
+                    "Maksimal 5 promo. Jangan mengarang. Jika tidak disebutkan, tulis 'tidak disebutkan'."
                 ),
             }],
             tools=[{"type": "browser_search"}],
