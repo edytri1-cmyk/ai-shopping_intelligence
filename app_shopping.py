@@ -42,7 +42,31 @@ def inject_custom_css():
     .ending-today{background:#b42318;border-radius:999px;padding:6px 12px;
         text-align:center;margin:8px 0}
     .ending-today span{color:#ffffff !important;font-size:.92rem;font-weight:800}
-    .stButton button,.stLinkButton a{min-height:48px;font-size:1rem;font-weight:700}
+    /* Tombol Refresh dan Lihat Sumber Promo: abu-abu, teks putih */
+    .stButton > button,
+    [data-testid="stLinkButton"] a{
+        min-height:48px;font-size:1rem;font-weight:700;
+        background-color:#6b7280 !important;
+        border:1px solid #4b5563 !important;
+        border-radius:12px !important;
+        color:#ffffff !important;
+        text-decoration:none !important;}
+    .stButton > button p,
+    [data-testid="stLinkButton"] a p,
+    [data-testid="stLinkButton"] a span{color:#ffffff !important;}
+    .stButton > button:hover,
+    [data-testid="stLinkButton"] a:hover{
+        background-color:#4b5563 !important;
+        border-color:#374151 !important;
+        color:#ffffff !important;}
+    .stButton > button:active,
+    [data-testid="stLinkButton"] a:active{
+        background-color:#374151 !important;
+        color:#ffffff !important;}
+    .stButton > button:focus,
+    [data-testid="stLinkButton"] a:focus{
+        box-shadow:0 0 0 3px rgba(107,114,128,.35) !important;
+        color:#ffffff !important;}
     div[data-testid="stMetric"]{background:#fff;border:1px solid #f0e0dc;
         border-radius:14px;padding:10px}
     /* HP: semua kolom menumpuk 1 kolom */
