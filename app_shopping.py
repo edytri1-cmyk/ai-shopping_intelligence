@@ -9,7 +9,7 @@ from pathlib import Path
 DB_PATH = "promos.db"
 st.set_page_config(page_title="Diskon Bekasi Hari Ini", page_icon="🛍️", layout="wide")
 
-# ================== DATABASE ==================
+
 # ================== KONEKSI POSTGRESQL ==================
 def get_engine():
     """Membuat SQLAlchemy engine (lebih stabil daripada pure psycopg2)"""
@@ -149,59 +149,37 @@ def main():
     init_db()
     
     st.title("🛍️ Diskon Bekasi Hari Ini")
-    st.caption(f"Update terakhir: {datetime.now().strftime('%d %B %Y %H:%M')} WIB | Cakupan: Bekasi saja")
+    st.caption(f"Powered by PostgreSQL | Update: {datetime.now().strftime('%d %B %Y %H:%M')} WIB")
 
-    # Sidebar
     with st.sidebar:
-        st.header("Filter & Tools")
+        st.header("Filter")
         selected_mall = st.multiselect("Pilih Mall", options=list(MALLS.keys()))
-        if st.button("🔄 Refresh Data (Cari Promo Baru)"):
-            with st.spinner("Sedang mencari promo terbaru..."):
-                # TODO: Panggil fungsi fetch_promos() di sini
-                st.success("Data diperbarui! (saat ini masih menggunakan data sample)")
         
-        st.markdown("---")
-        st.subheader("Telegram Update")
-        st.info("Join channel: @DiskonBekasiUpdate\natau ketik /start di bot @DiskonBekasiBot")
+        if st.button("🔄 Refresh & Validasi Data"):
+            with st.spinner("Memvalidasi promo..."):
+                deactivate_expired()
+                # Nanti panggil fungsi fetch di sini
+                st.success("Selesai!")
 
-    # === BAGIAN 1: Kartu Promo Aktif Hari Ini ===
-    st.header("🔥 Promo Aktif Hari Ini (Tervalidasi)")
-    
-    df_active = get_active_promos()
-    if selected_mall:
-        df_active = df_active[df_active["mall"].isin(selected_mall)]
+    # === Kartu Promo Aktif ===
+    st.header("🔥 Promo Aktif Hari Ini")
+    df_active = get_active_promos(selected_mall if selected_mall else None)
 
     if df_active.empty:
-        st.warning("Belum ada promo aktif yang tervalidasi hari ini.")
+        st.info("Belum ada promo aktif yang tervalidasi.")
     else:
-        # Tampilkan sebagai kartu (3 kolom)
         cols = st.columns(3)
         for idx, row in df_active.iterrows():
             with cols[idx % 3]:
                 with st.container(border=True):
-                    st.subheader(f"{row['tenant']}")
+                    st.markdown(f"### {row['tenant']}")
                     st.caption(f"**{row['mall']}**")
-                    st.markdown(f"**{row['title']}**")
-                    st.write(row['description'])
-                    st.markdown(f"💰 **Diskon:** {row['discount']}")
-                    st.markdown(f"📅 Berlaku s/d: **{row['end_date']}**")
+                    st.write(f"**{row['title']}**")
+                    st.write(row['description'] or "")
+                    st.markdown(f"**Diskon:** `{row['discount']}`")
+                    st.markdown(f"Berlaku s/d: **{row['end_date']}**")
                     st.caption(f"Sumber: {row['source']}")
-                    if row['source_url']:
-                        st.markdown(f"[Lihat Sumber]({row['source_url']})")
+                    if row.get('source_url'):
+                        st.link_button("Lihat Sumber", row['source_url'])
 
-    st.markdown("---")
-
-    # === BAGIAN 2: Seluruh Promo / Produk ===
-    st.header("📋 Semua Promo & Produk")
-    df_all = get_all_promos()
-    if selected_mall:
-        df_all = df_all[df_all["mall"].isin(selected_mall)]
-    
-    st.dataframe(
-        df_all[["mall", "tenant", "title", "discount", "start_date", "end_date", "source"]],
-        use_container_width=True,
-        hide_index=True
-    )
-
-if __name__ == "__main__":
-    main()
+    st.divider()
