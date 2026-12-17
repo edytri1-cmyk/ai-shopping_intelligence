@@ -1,9 +1,12 @@
-import streamlit as st
-import pandas as pd
-from datetime import datetime, date
-import sqlite3
+from datetime import datetime
 import json
-from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import psycopg2
+from psycopg2.extras import RealDictCursor
+import streamlit as st
 
 # ================== CONFIG ==================
 DB_PATH = "promos.db"
