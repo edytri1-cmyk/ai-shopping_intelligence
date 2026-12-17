@@ -4,7 +4,7 @@ from datetime import date
 
 from groq import Groq
 
-MODEL = "openai/gpt-oss-120b"
+MODEL = "openai/gpt-oss-20b"  # kuota terpisah dari gpt-oss-120b
 
 
 def search_promos(api_key: str, mall: str, today: date) -> list[dict]:
@@ -13,13 +13,14 @@ def search_promos(api_key: str, mall: str, today: date) -> list[dict]:
     # Langkah 1: cari di web
     search = client.chat.completions.create(
         model=MODEL,
+        reasoning_effort="low",  # hemat token
         messages=[{
             "role": "user",
             "content": (
                 f"Hari ini {today.isoformat()}. Cari promo diskon yang sedang berlaku di {mall}. "
                 "Utamakan situs resmi mall atau tenant, lalu berita. Untuk tiap promo tulis: "
                 "nama tenant, judul, besar diskon, tanggal mulai, tanggal berakhir, nama sumber, "
-                "dan URL sumber. Jangan mengarang. Jika tidak disebutkan, tulis 'tidak disebutkan'."
+                "dan URL sumber. Maksimal 5 promo. Jangan mengarang. Jika tidak disebutkan, tulis 'tidak disebutkan'."
             ),
         }],
         tools=[{"type": "browser_search"}],
@@ -32,6 +33,7 @@ def search_promos(api_key: str, mall: str, today: date) -> list[dict]:
     # Langkah 2: rapikan menjadi JSON (pencarian web tidak bisa digabung dengan mode JSON terstruktur)
     extract = client.chat.completions.create(
         model=MODEL,
+        reasoning_effort="low",  # hemat token
         messages=[
             {"role": "system", "content": (
                 'Ubah teks menjadi JSON: {"promos": [{"tenant": "", "title": "", "description": "", '
