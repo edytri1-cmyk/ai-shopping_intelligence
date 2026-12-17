@@ -38,6 +38,10 @@ def inject_custom_css():
     .discount-value{font-size:1.2rem;font-weight:800;color:#8f1d14!important;margin-top:3px;line-height:1.3}
     .meta-text,.status-badge{font-size:.9rem;color:#111;margin:3px 0}
     .status-badge{font-weight:700}
+    /* Label khusus berakhir hari ini */
+    .ending-today{background:#b42318;border-radius:999px;padding:6px 12px;
+        text-align:center;margin:8px 0}
+    .ending-today span{color:#ffffff !important;font-size:.92rem;font-weight:800}
     .stButton button,.stLinkButton a{min-height:48px;font-size:1rem;font-weight:700}
     div[data-testid="stMetric"]{background:#fff;border:1px solid #f0e0dc;
         border-radius:14px;padding:10px}
@@ -131,9 +135,15 @@ def format_date(v):
 def promo_status(row):
     t, s, e = now_wib().date(), parse_date(row.get("tanggal_mulai")), parse_date(row.get("tanggal_berakhir"))
     if e and e < t: return "Sudah berakhir","🔴"
+    if e and e == t: return "Berakhir hari ini","⏰"
     if s and s > t: return "Akan datang","🔵"
     if not s or not e: return "Perlu diverifikasi","🟠"
     return "Sedang berlangsung","🟢"
+def promo_sudah_berakhir(row):
+    berakhir = parse_date(row.get("tanggal_berakhir"))
+    return berakhir is not None and berakhir < now_wib().date()
+def promo_berakhir_hari_ini(row):
+    return parse_date(row.get("tanggal_berakhir")) == now_wib().date()
 safe = lambda v, f="—": str(v).strip() if v and str(v).strip() else f
 def valid_url(v):
     p = urlparse(str(v).strip()) if v else None
@@ -144,6 +154,9 @@ def render_promo_card(row):
     with st.container(border=True):
         st.markdown(f'<div class="tenant-title">{escape(safe(row.get("tenant"),"Tenant tidak disebutkan"))}</div>', unsafe_allow_html=True)
         st.markdown(f'<div class="mall-text">🏬 {escape(safe(row.get("mal"),"Mall tidak disebutkan"))}</div>', unsafe_allow_html=True)
+        if promo_berakhir_hari_ini(row):
+            st.markdown('<div class="ending-today"><span>⏰ BERAKHIR HARI INI</span></div>',
+                        unsafe_allow_html=True)
         st.markdown(f'<div class="promo-title">{escape(safe(row.get("judul_promo"),"Promo tanpa judul"))}</div>', unsafe_allow_html=True)
         st.markdown(f'<div class="discount-box"><div class="discount-label">PENAWARAN DISKON</div>'
                     f'<div class="discount-value">{escape(safe(row.get("diskon_penawaran"),"Lihat detail promo"))}</div></div>',
@@ -172,6 +185,11 @@ def main():
     if not promos:
         st.info("Belum ada data promo di tabel_diskon Supabase."); st.stop()
 
+    # Sembunyikan promo yang sudah berakhir sebelum hari ini
+    promos = [r for r in promos if not promo_sudah_berakhir(r)]
+    if not promos:
+        st.info("Tidak ada promo yang masih berlaku saat ini."); st.stop()
+
     total_pengunjung, pengunjung_hari_ini = catat_dan_ambil_statistik()
     st.markdown("### 👥 Statistik Pengunjung")
     v1, v2 = st.columns(2)
@@ -184,11 +202,13 @@ def main():
     selected = st.selectbox("🏬 Filter berdasarkan Mall", ["Semua Mall"] + malls)
     displayed = promos if selected == "Semua Mall" else \
         [r for r in promos if str(r.get("mal") or "").strip() == selected]
-    active = sum(promo_status(r)[0] == "Sedang berlangsung" for r in displayed)
+    active = sum(promo_status(r)[0] in ("Sedang berlangsung", "Berakhir hari ini")
+                 for r in displayed)
+    ending_today = sum(promo_berakhir_hari_ini(r) for r in displayed)
     m1, m2, m3 = st.columns(3)
     m1.metric("Total Promo", len(displayed))
     m2.metric("Sedang Berlangsung", active)
-    m3.metric("Status Lain / Perlu Verifikasi", len(displayed) - active)
+    m3.metric("⏰ Berakhir Hari Ini", ending_today)
     st.markdown("### 🔥 Daftar Promo")
     st.markdown(f'<div class="sub-caption">Menampilkan {len(displayed)} promo</div>', unsafe_allow_html=True)
     if not displayed:
