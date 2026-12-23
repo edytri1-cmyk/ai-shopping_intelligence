@@ -67,6 +67,15 @@ def ambil_secret(nama: str) -> str:
 SUPABASE_URL = ambil_secret("SUPABASE_URL").rstrip("/")
 SUPABASE_KEY = ambil_secret("SUPABASE_SERVICE_ROLE_KEY") or ambil_secret("SUPABASE_ANON_KEY")
 
+def bersih(nilai, default: str = "-") -> str:
+    """Ubah None/NaN/string kosong/'nan' jadi default, selain itu string rapi."""
+    if nilai is None or (not isinstance(nilai, str) and pd.isna(nilai)):
+        return default
+    teks = str(nilai).strip()
+    if not teks or teks.lower() in ("nan", "none", "null"):
+        return default
+    return teks
+
 # ================== DATA DARI SUPABASE ==================
 def get_all_promos() -> pd.DataFrame:
     """Baca tabel_diskon, petakan nama kolom Indonesia ke nama yang dipakai UI."""
@@ -106,7 +115,9 @@ def get_active_promos(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df
     today = date.today().isoformat()
-    aktif = df["end_date"].isna() | (df["end_date"] >= today)
+    # Potong ke 10 karakter pertama supaya aman kalau ada bagian jam
+    end = df["end_date"].astype(str).str[:10]
+    aktif = df["end_date"].isna() | (end >= today)
     return df[aktif]
 
 # ================== UI ==================
@@ -174,16 +185,26 @@ def main():
         for col, (_, row) in zip(cols, kelompok):
             with col:
                 with st.container(border=True):
-                    st.subheader(f"{row['tenant'] or '-'}")
-                    st.caption(f"**{row['mall']}** · {row['kota']}")
-                    st.markdown(f"**{row['title']}**")
-                    st.markdown(f"💰 **Diskon:** {row['discount'] or '-'}")
-                    st.markdown(f"📅 Berlaku s/d: **{row['end_date'] or 'tidak disebutkan'}**")
-                    if row["end_date"] == today:
-                        st.markdown(":red[**⚠️ Promo berakhir hari ini!**]")
-                    st.caption(f"Sumber: {row['source'] or '-'}")
-                    if row["source_url"]:
-                        st.markdown(f"[Lihat Sumber]({row['source_url']})")
+                    st.subheader(bersih(row.get("tenant")))
+                    st.caption(f"**{bersih(row.get('mall'))}** · {bersih(row.get('kota'))}")
+                    st.markdown(f"**{bersih(row.get('title'))}**")
+                    st.markdown(f"💰 **Diskon:** {bersih(row.get('discount'))}")
+
+                    end_date = bersih(row.get("end_date"), default="")
+                    end_date = end_date[:10] if end_date else None
+                    if end_date is None:
+                        st.markdown("📅 Berlaku s/d: **tidak disebutkan**")
+                        st.markdown(":orange[**⚠️ PERLU DICEK TANGGAL AKHIR PROMO**]")
+                    elif end_date == today:
+                        st.markdown(f"📅 Berlaku s/d: **{end_date}**")
+                        st.markdown(":red[**⚠️ PROMO BERAKHIR HARI INI**]")
+                    else:
+                        st.markdown(f"📅 Berlaku s/d: **{end_date}**")
+
+                    st.caption(f"Sumber: {bersih(row.get('source'))}")
+                    source_url = bersih(row.get("source_url"), default="")
+                    if source_url.startswith("http"):
+                        st.markdown(f"[Lihat Sumber]({source_url})")
 
 if __name__ == "__main__":
     main()
