@@ -21,18 +21,24 @@ MALLS = [
     "Bekasi Cyber Park",
 ]
 
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
-SUPABASE_KEY = (
-    os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
-    or os.environ.get("SUPABASE_ANON_KEY", "")
-)
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+def ambil_secret(nama: str) -> str:
+    """Ambil secret dari environment lokal, atau st.secrets di Streamlit Cloud."""
+    if os.environ.get(nama):
+        return os.environ[nama]
+    try:
+        return st.secrets[nama]
+    except Exception:
+        return ""
+
+SUPABASE_URL = ambil_secret("SUPABASE_URL").rstrip("/")
+SUPABASE_KEY = ambil_secret("SUPABASE_SERVICE_ROLE_KEY") or ambil_secret("SUPABASE_ANON_KEY")
+GROQ_API_KEY = ambil_secret("GROQ_API_KEY")
 
 # ================== DATA DARI SUPABASE ==================
 def get_all_promos() -> pd.DataFrame:
     """Baca tabel_diskon, petakan nama kolom Indonesia ke nama yang dipakai UI."""
     if not SUPABASE_URL or not SUPABASE_KEY:
-        st.error("SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY belum diset di environment.")
+        st.error("SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY belum diset di Secrets.")
         return pd.DataFrame()
 
     resp = requests.get(
@@ -78,7 +84,7 @@ def main():
         selected_mall = st.multiselect("Pilih Mall", options=MALLS)
         if st.button("🔄 Refresh Data (Cari Promo Baru)"):
             if not GROQ_API_KEY:
-                st.error("GROQ_API_KEY belum diset di environment.")
+                st.error("GROQ_API_KEY belum diset di Secrets.")
             else:
                 target = selected_mall or MALLS
                 for mall in target:
