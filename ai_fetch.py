@@ -63,7 +63,7 @@ def _is_fresh(record: dict | None, ttl_hours: int) -> bool:
         return False
     return (datetime.now() - fetched_at) < timedelta(hours=ttl_hours)
 
-def _deserialize_promos(raw_promos: list[dict], mall: str, today: date) -> list[dict]:
+def _deserialize_promos(raw_promos: list[dict], mall: str, today: date, kota: str = "") -> list[dict]:
     """Kembalikan tipe date pada start_date/end_date lalu jalankan validasi clean()."""
     rehydrated = []
     for item in raw_promos or []:
@@ -73,7 +73,7 @@ def _deserialize_promos(raw_promos: list[dict], mall: str, today: date) -> list[
         if isinstance(copy_item.get("end_date"), date):
             copy_item["end_date"] = copy_item["end_date"].isoformat()
         rehydrated.append(copy_item)
-    return clean({"promos": rehydrated}, mall, today)
+    return clean({"promos": rehydrated}, mall, today, kota)
 
 def _is_rate_limit(exc: Exception) -> bool:
     if isinstance(exc, RateLimitError) and RateLimitError is not Exception:
@@ -106,6 +106,7 @@ def search_promos(
     mall: str,
     today: date,
     *,
+    kota: str = "",
     ttl_hours: int = DEFAULT_TTL_HOURS,
     cache_dir: Path = CACHE_DIR,
     force_refresh: bool = False,
@@ -117,7 +118,7 @@ def search_promos(
 
     # 1. Gunakan cache jika masih dalam masa berlaku (TTL)
     if not force_refresh and _is_fresh(cached_record, ttl_hours):
-        promos = _deserialize_promos(cached_record.get("promos") or [], mall, today)
+        promos = _deserialize_promos(cached_record.get("promos") or [], mall, today, kota)
         return _build_result(
             promos,
             "cache_fresh",
@@ -153,7 +154,7 @@ def search_promos(
         findings = (search.choices[0].message.content or "").strip()
         if not findings:
             if cached_record and cached_record.get("promos"):
-                stale_promos = _deserialize_promos(cached_record["promos"], mall, today)
+                stale_promos = _deserialize_promos(cached_record["promos"], mall, today, kota)
                 return _build_result(
                     stale_promos,
                     "cache_stale_empty_live",
@@ -191,7 +192,7 @@ def search_promos(
             response_format={"type": "json_object"},
         )
         raw_json = json.loads(extract.choices[0].message.content or "{}")
-        cleaned = clean(raw_json, mall, today)
+        cleaned = clean(raw_json, mall, today, kota)
         now_iso = datetime.now().isoformat()
 
         # Simpan hasil valid ke cache (serialisasi date ke ISO string)
@@ -207,6 +208,7 @@ def search_promos(
             cache_file,
             {
                 "mall": mall,
+                "kota": kota,
                 "date": today.isoformat(),
                 "model": MODEL,
                 "fetched_at": now_iso,
@@ -227,7 +229,7 @@ def search_promos(
 
         # Fallback 1: pakai cache lama (meski sudah melewati TTL) jika tersedia
         if cached_record and cached_record.get("promos"):
-            stale_promos = _deserialize_promos(cached_record["promos"], mall, today)
+            stale_promos = _deserialize_promos(cached_record["promos"], mall, today, kota)
             status = "cache_stale_rate_limit" if _is_rate_limit(exc) else "cache_stale_error"
             print(f"[WARN] {status} untuk '{mall}' ({err_type}): memakai cache tersimpan.")
             return _build_result(
@@ -259,7 +261,7 @@ def parse_date(value):
     except ValueError:
         return None
 
-def clean(data: dict, mall: str, today: date) -> list[dict]:
+def clean(data: dict, mall: str, today: date, kota: str = "") -> list[dict]:
     """Buang data tanpa judul atau URL, serta promo yang sudah berakhir."""
     results = []
     for p in data.get("promos") or []:
@@ -271,6 +273,7 @@ def clean(data: dict, mall: str, today: date) -> list[dict]:
             continue
         results.append({
             "mall": mall,
+            "kota": kota,
             "tenant": str(p.get("tenant") or "")[:150],
             "title": str(p["title"])[:255],
             "description": str(p.get("description") or ""),
@@ -312,6 +315,7 @@ def _promo_to_row(promo: dict) -> dict:
     return {
         "tenant": promo.get("tenant") or None,
         "mal": promo.get("mall"),
+        "kota": promo.get("kota") or None,
         "judul_promo": promo.get("title"),
         "diskon_penawaran": discount or None,
         "tanggal_mulai": promo["start_date"].isoformat() if promo.get("start_date") else None,
@@ -414,6 +418,7 @@ def format_promo_message(mall: str, res: dict) -> tuple[str, str]:
 def run_promo_lookup(
     api_key: str,
     mall: str,
+    kota: str = "",
     today: date | None = None,
     *,
     ttl_hours: int = DEFAULT_TTL_HOURS,
@@ -429,6 +434,7 @@ def run_promo_lookup(
         api_key=api_key,
         mall=mall,
         today=target_date,
+        kota=kota,
         ttl_hours=ttl_hours,
         cache_dir=cache_dir,
         force_refresh=force_refresh,
