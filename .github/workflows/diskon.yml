@@ -10,7 +10,7 @@ on:
         type: choice
         options:
           - bekasi_tangerang
-          - depok_tangerang
+          - depok_bogor
           - jakarta
           - minggu
 
