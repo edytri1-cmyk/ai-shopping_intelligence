@@ -111,11 +111,11 @@ def get_active_promos(df: pd.DataFrame) -> pd.DataFrame:
 
 # ================== UI ==================
 def main():
-    st.title("🛍️ Diskon Mall Hari Ini")
+    st.title("🛍️ Daftar Diskon Belanja di Mall Hari Ini")
     st.caption(
         f"Update terakhir: {datetime.now().strftime('%d %B %Y %H:%M')} WIB | "
-        "Data diperbarui otomatis setiap pukul 06.00 WIB bergiliran per kota | "
-        "Cakupan: Bekasi, Depok, Bogor, Jakarta, Tangerang"
+        "In This Economy, Jadilah konsumen yang bijak dalam berbelanja | "
+        "Cakupan lokasi Mall: Bekasi, Depok, Bogor, Jakarta, Tangerang"
     )
 
     # Filter bertingkat: kota dulu, pilihan mall menyesuaikan
