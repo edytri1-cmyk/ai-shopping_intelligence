@@ -16,7 +16,7 @@ try:
 except ImportError:  # fallback jika versi SDK berbeda
     RateLimitError = Exception
 
-MODEL = "openai/gpt-oss-20b"  # kuota terpisah dari gpt-oss-120b
+MODEL = "qwen/qwen3.8-27b"  # kuota terpisah dari gpt-oss-120b dan 20b
 CACHE_DIR = Path(".cache/promo_groq")
 DEFAULT_TTL_HOURS = 12
 MAX_FINDINGS_CHARS = 4500
