@@ -153,7 +153,7 @@ def main():
     df_active = get_active_promos(df_all)
     today = date.today().isoformat()
 
-    st.header("🔥 Promo Hari ini ")
+    st.header("🔥 Promo Hari ini (masih berlaku) ")
 
     if df_active.empty:
         st.warning("Belum ada promo aktif hari ini.")
