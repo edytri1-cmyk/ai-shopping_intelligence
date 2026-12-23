@@ -111,7 +111,7 @@ def get_active_promos(df: pd.DataFrame) -> pd.DataFrame:
 
 # ================== UI ==================
 def main():
-    st.title("🛍️ Daftar Diskon Belanja di Mall Hari Ini")
+    st.title("🛍️ Info Daftar Diskon Belanja di Mall Hari Ini")
     st.caption(
         f"Update terakhir: {datetime.now().strftime('%d %B %Y %H:%M')} WIB | "
         "In This Economy, Jadilah konsumen yang bijak dalam berbelanja | "
