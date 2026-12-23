@@ -115,7 +115,7 @@ def main():
     st.caption(
         f"Update terakhir: {datetime.now().strftime('%d %B %Y %H:%M')} WIB | "
         "Data diperbarui otomatis setiap pukul 06.00 WIB bergiliran per kota | "
-        "Cakupan: Bekasi, Depok, Jakarta, Tangerang"
+        "Cakupan: Bekasi, Depok, Bogor, Jakarta, Tangerang"
     )
 
     # Filter bertingkat: kota dulu, pilihan mall menyesuaikan
