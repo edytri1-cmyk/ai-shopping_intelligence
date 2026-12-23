@@ -111,19 +111,42 @@ def main():
         st.warning("Belum ada promo aktif hari ini.")
         return
 
-    # Satu frame: kartu ditumpuk satu kolom penuh
-    for _, row in df_active.iterrows():
-        with st.container(border=True):
-            st.subheader(f"{row['tenant'] or '-'}")
-            st.caption(f"**{row['mall']}**")
-            st.markdown(f"**{row['title']}**")
-            st.markdown(f"💰 **Diskon:** {row['discount'] or '-'}")
-            st.markdown(f"📅 Berlaku s/d: **{row['end_date'] or 'tidak disebutkan'}**")
-            if row["end_date"] == today:
-                st.markdown(":red[**⚠️ Promo berakhir hari ini!**]")
-            st.caption(f"Sumber: {row['source'] or '-'}")
-            if row["source_url"]:
-                st.markdown(f"[Lihat Sumber]({row['source_url']})")
+    # CSS: di layar HP (<=640px) paksa kolom menumpuk jadi 1 card per baris
+    st.markdown(
+        """
+        <style>
+        @media (max-width: 640px) {
+            [data-testid="stHorizontalBlock"] {
+                flex-direction: column;
+            }
+            [data-testid="stHorizontalBlock"] > div {
+                width: 100% !important;
+                flex: 1 1 100% !important;
+            }
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # Kartu berkelompok 4 per baris di laptop, menumpuk 1 per baris di HP
+    rows = list(df_active.iterrows())
+    for i in range(0, len(rows), 4):
+        kelompok = rows[i:i + 4]
+        cols = st.columns(len(kelompok))
+        for col, (_, row) in zip(cols, kelompok):
+            with col:
+                with st.container(border=True):
+                    st.subheader(f"{row['tenant'] or '-'}")
+                    st.caption(f"**{row['mall']}**")
+                    st.markdown(f"**{row['title']}**")
+                    st.markdown(f"💰 **Diskon:** {row['discount'] or '-'}")
+                    st.markdown(f"📅 Berlaku s/d: **{row['end_date'] or 'tidak disebutkan'}**")
+                    if row["end_date"] == today:
+                        st.markdown(":red[**⚠️ Promo berakhir hari ini!**]")
+                    st.caption(f"Sumber: {row['source'] or '-'}")
+                    if row["source_url"]:
+                        st.markdown(f"[Lihat Sumber]({row['source_url']})")
 
 if __name__ == "__main__":
     main()
