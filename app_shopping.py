@@ -16,6 +16,7 @@ MALLS_PER_KOTA = {
         "Metropolitan Mall Bekasi",
         "Revo Town Bekasi",
         "Grand Galaxy Park Bekasi",
+        "Living World Grand Wisata Bekasi",
     ],
     "Depok": [
         "Margo City Depok",
@@ -36,6 +37,10 @@ MALLS_PER_KOTA = {
     "Tangerang": [
         "Summarecon Mall Serpong Tangerang",
         "AEON Mall BSD City Tangerang",
+    ],
+    "Bogor": [
+        "AEON Mall Sentul City Bogor",
+        "Botani Square Bogor",
     ],
 }
 
