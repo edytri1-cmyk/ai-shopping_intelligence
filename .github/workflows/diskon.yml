@@ -1,8 +1,7 @@
 name: Refresh diskon harian
 
 on:
-  schedule:
-    - cron: "0 23 * * *"   # 23.00 UTC = 06.00 WIB
+
   workflow_dispatch:
 
 permissions:
