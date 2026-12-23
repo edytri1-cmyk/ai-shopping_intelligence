@@ -6,18 +6,38 @@ import requests
 import streamlit as st
 
 # ================== CONFIG ==================
-st.set_page_config(page_title="Diskon Belanja di Mall Bekasi Hari Ini", page_icon="🛍️", layout="wide")
+st.set_page_config(page_title="Diskon Mall Hari Ini", page_icon="🛍️", layout="wide")
 
-MALLS = [
-    "Pakuwon Mall Bekasi",
-    "Summarecon Mall Bekasi",
-    "Grand Metropolitan Bekasi",
-    "Metropolitan Mall Bekasi",
-    "Revo Town Bekasi",
-    "Lagoon Avenue Bekasi",
-    "Grand Galaxy Park Bekasi",
-    "Bekasi Cyber Park",
-]
+MALLS_PER_KOTA = {
+    "Bekasi": [
+        "Pakuwon Mall Bekasi",
+        "Summarecon Mall Bekasi",
+        "Grand Metropolitan Bekasi",
+        "Metropolitan Mall Bekasi",
+        "Revo Town Bekasi",
+        "Grand Galaxy Park Bekasi",
+    ],
+    "Depok": [
+        "Margo City Depok",
+        "Depok Town Square",
+        "Pesona Square Depok",
+        "The Park Sawangan Depok",
+        "Trans Studio Mall Cibubur",
+    ],
+    "Jakarta": [
+        "Mal Taman Anggrek Jakarta",
+        "Central Park Mall Jakarta",
+        "Senayan City Jakarta",
+        "Grand Indonesia Jakarta",
+        "Kota Kasablanka Jakarta",
+        "FX Sudirman Jakarta",
+        "Blok M Plaza Jakarta",
+    ],
+    "Tangerang": [
+        "Summarecon Mall Serpong Tangerang",
+        "AEON Mall BSD City Tangerang",
+    ],
+}
 
 def ambil_secret(nama: str) -> str:
     """Ambil secret dari environment, st.secrets datar, atau st.secrets berkelompok."""
@@ -62,7 +82,7 @@ def get_all_promos() -> pd.DataFrame:
     if df.empty:
         return df
 
-    return df.rename(columns={
+    df = df.rename(columns={
         "mal": "mall",
         "judul_promo": "title",
         "diskon_penawaran": "discount",
@@ -72,6 +92,10 @@ def get_all_promos() -> pd.DataFrame:
         "url_sumber": "source_url",
         "created_at": "validated_at",
     })
+    if "kota" not in df.columns:
+        df["kota"] = "Bekasi"
+    df["kota"] = df["kota"].fillna("Bekasi")
+    return df
 
 def get_active_promos(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
@@ -82,15 +106,21 @@ def get_active_promos(df: pd.DataFrame) -> pd.DataFrame:
 
 # ================== UI ==================
 def main():
-    st.title("🛍️ Diskon Bekasi Hari Ini")
+    st.title("🛍️ Diskon Mall Hari Ini")
     st.caption(
         f"Update terakhir: {datetime.now().strftime('%d %B %Y %H:%M')} WIB | "
-        "Data diperbarui otomatis setiap pukul 06.00 WIB | Cakupan: Bekasi saja"
+        "Data diperbarui otomatis setiap pukul 06.00 WIB bergiliran per kota | "
+        "Cakupan: Bekasi, Depok, Jakarta, Tangerang"
     )
 
-    # Filter mal di atas layar
+    # Filter bertingkat: kota dulu, pilihan mall menyesuaikan
+    selected_kota = st.multiselect(
+        "Pilih Kota", options=list(MALLS_PER_KOTA), placeholder="Semua kota"
+    )
+    kota_terpilih = selected_kota or list(MALLS_PER_KOTA)
+    opsi_mall = [mall for kota in kota_terpilih for mall in MALLS_PER_KOTA[kota]]
     selected_mall = st.multiselect(
-        "Pilih Mall", options=MALLS, placeholder="Semua mall"
+        "Pilih Mall", options=opsi_mall, placeholder="Semua mall"
     )
 
     try:
@@ -99,6 +129,8 @@ def main():
         st.error(f"Gagal membaca tabel_diskon: {exc}")
         return
 
+    if selected_kota and not df_all.empty:
+        df_all = df_all[df_all["kota"].isin(selected_kota)]
     if selected_mall and not df_all.empty:
         df_all = df_all[df_all["mall"].isin(selected_mall)]
 
@@ -138,7 +170,7 @@ def main():
             with col:
                 with st.container(border=True):
                     st.subheader(f"{row['tenant'] or '-'}")
-                    st.caption(f"**{row['mall']}**")
+                    st.caption(f"**{row['mall']}** · {row['kota']}")
                     st.markdown(f"**{row['title']}**")
                     st.markdown(f"💰 **Diskon:** {row['discount'] or '-'}")
                     st.markdown(f"📅 Berlaku s/d: **{row['end_date'] or 'tidak disebutkan'}**")
