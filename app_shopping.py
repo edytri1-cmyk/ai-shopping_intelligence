@@ -129,14 +129,16 @@ def main():
         "Cakupan lokasi Mall: Bekasi, Depok, Bogor, Jakarta, Tangerang"
     )
 
-    # Filter bertingkat: kota dulu, pilihan mall menyesuaikan
-    selected_kota = st.multiselect(
-        "Pilih Kota", options=list(MALLS_PER_KOTA), placeholder="Semua kota"
+    # Filter bertingkat, masing-masing satu pilihan: kota dulu, mall menyesuaikan
+    selected_kota = st.selectbox(
+        "Pilih Kota", options=["Semua kota"] + list(MALLS_PER_KOTA)
     )
-    kota_terpilih = selected_kota or list(MALLS_PER_KOTA)
-    opsi_mall = [mall for kota in kota_terpilih for mall in MALLS_PER_KOTA[kota]]
-    selected_mall = st.multiselect(
-        "Pilih Mall", options=opsi_mall, placeholder="Semua mall"
+    if selected_kota == "Semua kota":
+        opsi_mall = [mall for malls in MALLS_PER_KOTA.values() for mall in malls]
+    else:
+        opsi_mall = MALLS_PER_KOTA[selected_kota]
+    selected_mall = st.selectbox(
+        "Pilih Mall", options=["Semua mall"] + opsi_mall
     )
 
     try:
@@ -145,15 +147,15 @@ def main():
         st.error(f"Gagal membaca tabel_diskon: {exc}")
         return
 
-    if selected_kota and not df_all.empty:
-        df_all = df_all[df_all["kota"].isin(selected_kota)]
-    if selected_mall and not df_all.empty:
-        df_all = df_all[df_all["mall"].isin(selected_mall)]
+    if selected_kota != "Semua kota" and not df_all.empty:
+        df_all = df_all[df_all["kota"] == selected_kota]
+    if selected_mall != "Semua mall" and not df_all.empty:
+        df_all = df_all[df_all["mall"] == selected_mall]
 
     df_active = get_active_promos(df_all)
     today = date.today().isoformat()
 
-    st.header("🔥 Promo Hari ini (masih berlaku) ")
+    st.header("🔥 Promo Aktif Hari Ini (Tervalidasi)")
 
     if df_active.empty:
         st.warning("Belum ada promo aktif hari ini.")
