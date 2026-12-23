@@ -18,6 +18,7 @@ BEKASI = [
     ("Bekasi", "Metropolitan Mall Bekasi"),
     ("Bekasi", "Revo Town Bekasi"),
     ("Bekasi", "Grand Galaxy Park Bekasi"),
+    ("Bekasi", "Living World Grand Wisata Bekasi"),
 ]
 
 DEPOK = [
@@ -43,9 +44,15 @@ TANGERANG = [
     ("Tangerang", "AEON Mall BSD City Tangerang"),
 ]
 
+BOGOR = [
+    ("Bogor", "AEON Mall Sentul City Bogor"),
+    ("Bogor", "Botani Square Bogor"),
+]
+
 GRUP = {
     "bekasi_tangerang": BEKASI + TANGERANG,
     "depok_tangerang": DEPOK + TANGERANG,
+    "depok_bogor": DEPOK + BOGOR,
     "jakarta": JAKARTA,
     "minggu": BEKASI[:3] + DEPOK[:3],
 }
