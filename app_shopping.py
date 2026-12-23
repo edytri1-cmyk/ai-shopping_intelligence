@@ -1,3 +1,4 @@
+import html
 import os
 from datetime import date, datetime
 
@@ -155,7 +156,7 @@ def main():
     df_active = get_active_promos(df_all)
     today = date.today().isoformat()
 
-    st.header("🔥 Promo Aktif Hari Ini ")
+    st.header("🔥 Promo Aktif Hari Ini (Tervalidasi)")
 
     if df_active.empty:
         st.warning("Belum ada promo aktif hari ini.")
@@ -188,7 +189,15 @@ def main():
             with col:
                 with st.container(border=True):
                     st.subheader(bersih(row.get("tenant")))
-                    st.caption(f"**{bersih(row.get('mall'))}** · {bersih(row.get('kota'))}")
+                    nama_mall = html.escape(bersih(row.get("mall")))
+                    nama_kota = html.escape(bersih(row.get("kota")))
+                    st.markdown(
+                        f'<span style="color:#16a34a; font-weight:700; '
+                        f'font-size:0.95rem;">{nama_mall}</span>'
+                        f'<span style="color:#6b7280; font-size:0.85rem;">'
+                        f' · {nama_kota}</span>',
+                        unsafe_allow_html=True,
+                    )
                     st.markdown(f"**{bersih(row.get('title'))}**")
                     st.markdown(f"💰 **Diskon:** {bersih(row.get('discount'))}")
 
