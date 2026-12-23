@@ -124,10 +124,14 @@ def get_active_promos(df: pd.DataFrame) -> pd.DataFrame:
 # ================== UI ==================
 def main():
     st.title("🛍️ Info Daftar Diskon Belanja di Mall Hari Ini")
-    st.caption(
-        f"Update terakhir: {datetime.now().strftime('%d %B %Y %H:%M')} WIB | "
-        "In This Economy, Jadilah konsumen yang bijak dalam berbelanja | "
-        "Cakupan lokasi Mall: Bekasi, Depok, Bogor, Jakarta, Tangerang"
+    st.markdown(
+        f'<span style="color:#6b7280; font-size:0.85rem;">'
+        f"Update terakhir: {datetime.now().strftime('%d %B %Y %H:%M')} WIB | </span>"
+        f'<span style="color:#ec4899; font-weight:700; font-size:0.95rem;">'
+        f"In This Economy, Jadilah konsumen yang cerdas dalam berbelanja</span>"
+        f'<span style="color:#6b7280; font-size:0.85rem;">'
+        f" | Cakupan lokasi Mall: Bekasi, Depok, Bogor, Jakarta, Tangerang</span>",
+        unsafe_allow_html=True,
     )
 
     # Filter bertingkat, masing-masing satu pilihan: kota dulu, mall menyesuaikan
