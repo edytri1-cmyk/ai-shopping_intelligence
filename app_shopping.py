@@ -5,8 +5,6 @@ import pandas as pd
 import requests
 import streamlit as st
 
-from ai_fetch import run_promo_lookup
-
 # ================== CONFIG ==================
 st.set_page_config(page_title="Diskon Bekasi Hari Ini", page_icon="🛍️", layout="wide")
 
@@ -32,7 +30,6 @@ def ambil_secret(nama: str) -> str:
     alias = {
         "SUPABASE_URL": ("supabase", "url"),
         "SUPABASE_SERVICE_ROLE_KEY": ("supabase", "key"),
-        "GROQ_API_KEY": ("api_keys", "GROQ_API_KEY"),
     }
     if nama in alias:
         grup, kunci = alias[nama]
@@ -44,13 +41,6 @@ def ambil_secret(nama: str) -> str:
 
 SUPABASE_URL = ambil_secret("SUPABASE_URL").rstrip("/")
 SUPABASE_KEY = ambil_secret("SUPABASE_SERVICE_ROLE_KEY") or ambil_secret("SUPABASE_ANON_KEY")
-GROQ_API_KEY = ambil_secret("GROQ_API_KEY")
-
-# ai_fetch.py membaca dari os.environ, jadi salin secret ke sana
-if SUPABASE_URL:
-    os.environ["SUPABASE_URL"] = SUPABASE_URL
-if SUPABASE_KEY:
-    os.environ["SUPABASE_SERVICE_ROLE_KEY"] = SUPABASE_KEY
 
 # ================== DATA DARI SUPABASE ==================
 def get_all_promos() -> pd.DataFrame:
@@ -72,7 +62,7 @@ def get_all_promos() -> pd.DataFrame:
     if df.empty:
         return df
 
-    df = df.rename(columns={
+    return df.rename(columns={
         "mal": "mall",
         "judul_promo": "title",
         "diskon_penawaran": "discount",
@@ -82,8 +72,6 @@ def get_all_promos() -> pd.DataFrame:
         "url_sumber": "source_url",
         "created_at": "validated_at",
     })
-    df["description"] = ""
-    return df
 
 def get_active_promos(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
@@ -95,30 +83,15 @@ def get_active_promos(df: pd.DataFrame) -> pd.DataFrame:
 # ================== UI ==================
 def main():
     st.title("🛍️ Diskon Bekasi Hari Ini")
-    st.caption(f"Update terakhir: {datetime.now().strftime('%d %B %Y %H:%M')} WIB | Cakupan: Bekasi saja")
+    st.caption(
+        f"Update terakhir: {datetime.now().strftime('%d %B %Y %H:%M')} WIB | "
+        "Data diperbarui otomatis setiap pukul 06.00 WIB | Cakupan: Bekasi saja"
+    )
 
-    with st.sidebar:
-        st.header("Filter & Tools")
-        selected_mall = st.multiselect("Pilih Mall", options=MALLS)
-        if st.button("🔄 Refresh Data (Cari Promo Baru)"):
-            if not GROQ_API_KEY:
-                st.error("GROQ_API_KEY belum diset di Secrets.")
-            else:
-                target = selected_mall or MALLS
-                for mall in target:
-                    with st.spinner(f"Mencari promo {mall}..."):
-                        hasil = run_promo_lookup(GROQ_API_KEY, mall)
-                    if hasil["level"] == "error":
-                        st.error(f"{mall}: {hasil['message']}")
-                    elif hasil["level"] == "warning":
-                        st.warning(f"{mall}: {hasil['message']}")
-                    else:
-                        st.success(f"{mall}: {hasil['message']}")
-                st.rerun()
-
-        st.markdown("---")
-        st.subheader("Telegram Update")
-        st.info("Join channel: @DiskonBekasiUpdate\natau ketik /start di bot @DiskonBekasiBot")
+    # Filter mal di atas layar
+    selected_mall = st.multiselect(
+        "Pilih Mall", options=MALLS, placeholder="Semua mall"
+    )
 
     try:
         df_all = get_all_promos()
@@ -129,35 +102,28 @@ def main():
     if selected_mall and not df_all.empty:
         df_all = df_all[df_all["mall"].isin(selected_mall)]
 
-    st.header("🔥 Promo Aktif Hari Ini (Tervalidasi)")
     df_active = get_active_promos(df_all)
+    today = date.today().isoformat()
+
+    st.header("🔥 Promo Aktif Hari Ini (Tervalidasi)")
 
     if df_active.empty:
-        st.warning("Belum ada promo aktif. Klik Refresh Data di sidebar untuk mencari promo baru.")
-    else:
-        cols = st.columns(3)
-        for i, (_, row) in enumerate(df_active.iterrows()):
-            with cols[i % 3]:
-                with st.container(border=True):
-                    st.subheader(f"{row['tenant'] or '-'}")
-                    st.caption(f"**{row['mall']}**")
-                    st.markdown(f"**{row['title']}**")
-                    st.markdown(f"💰 **Diskon:** {row['discount'] or '-'}")
-                    st.markdown(f"📅 Berlaku s/d: **{row['end_date'] or 'tidak disebutkan'}**")
-                    st.caption(f"Sumber: {row['source'] or '-'}")
-                    if row["source_url"]:
-                        st.markdown(f"[Lihat Sumber]({row['source_url']})")
+        st.warning("Belum ada promo aktif hari ini.")
+        return
 
-    st.markdown("---")
-    st.header("📋 Semua Promo & Produk")
-    if df_all.empty:
-        st.info("tabel_diskon masih kosong.")
-    else:
-        st.dataframe(
-            df_all[["mall", "tenant", "title", "discount", "start_date", "end_date", "source"]],
-            use_container_width=True,
-            hide_index=True,
-        )
+    # Satu frame: kartu ditumpuk satu kolom penuh
+    for _, row in df_active.iterrows():
+        with st.container(border=True):
+            st.subheader(f"{row['tenant'] or '-'}")
+            st.caption(f"**{row['mall']}**")
+            st.markdown(f"**{row['title']}**")
+            st.markdown(f"💰 **Diskon:** {row['discount'] or '-'}")
+            st.markdown(f"📅 Berlaku s/d: **{row['end_date'] or 'tidak disebutkan'}**")
+            if row["end_date"] == today:
+                st.markdown(":red[**⚠️ Promo berakhir hari ini!**]")
+            st.caption(f"Sumber: {row['source'] or '-'}")
+            if row["source_url"]:
+                st.markdown(f"[Lihat Sumber]({row['source_url']})")
 
 if __name__ == "__main__":
     main()
