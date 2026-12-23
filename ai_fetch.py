@@ -1,10 +1,14 @@
-"""Cari promo lewat Groq dengan cache TTL, fallback, status sumber, dan helper pemanggil."""
+"""
+status sumber,
+simpan hasil ke Supabase (tabel_diskon), dan helper pemanggil."""
 from datetime import date, datetime, timedelta
 import hashlib
 import json
+import os
 from pathlib import Path
 import time
 
+import requests
 from groq import Groq
 
 try:
@@ -16,6 +20,7 @@ MODEL = "openai/gpt-oss-20b"  # kuota terpisah dari gpt-oss-120b
 CACHE_DIR = Path(".cache/promo_groq")
 DEFAULT_TTL_HOURS = 12
 MAX_FINDINGS_CHARS = 4500
+SUPABASE_TABLE = "tabel_diskon"
 
 CACHE_STATUSES = {
     "cache_fresh",
@@ -28,14 +33,12 @@ ERROR_NO_CACHE_STATUSES = {
     "error_no_cache",
 }
 
-
 def _cache_path(mall: str, today: date, model: str = MODEL, cache_dir: Path = CACHE_DIR) -> Path:
     """Buat path file cache unik per mal, tanggal, dan model."""
     key_raw = f"{mall.strip().lower()}|{today.isoformat()}|{model}"
     digest = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()[:16]
     slug = "".join(ch if ch.isalnum() else "_" for ch in mall.strip().lower())[:30] or "mall"
     return cache_dir / f"{slug}_{today.isoformat()}_{digest}.json"
-
 
 def _load_cache(path: Path) -> dict | None:
     if not path.exists():
@@ -45,13 +48,11 @@ def _load_cache(path: Path) -> dict | None:
     except (OSError, json.JSONDecodeError):
         return None
 
-
 def _save_cache(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(".tmp")
     tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp_path.replace(path)
-
 
 def _is_fresh(record: dict | None, ttl_hours: int) -> bool:
     if not record or not record.get("fetched_at"):
@@ -61,7 +62,6 @@ def _is_fresh(record: dict | None, ttl_hours: int) -> bool:
     except ValueError:
         return False
     return (datetime.now() - fetched_at) < timedelta(hours=ttl_hours)
-
 
 def _deserialize_promos(raw_promos: list[dict], mall: str, today: date) -> list[dict]:
     """Kembalikan tipe date pada start_date/end_date lalu jalankan validasi clean()."""
@@ -75,13 +75,11 @@ def _deserialize_promos(raw_promos: list[dict], mall: str, today: date) -> list[
         rehydrated.append(copy_item)
     return clean({"promos": rehydrated}, mall, today)
 
-
 def _is_rate_limit(exc: Exception) -> bool:
     if isinstance(exc, RateLimitError) and RateLimitError is not Exception:
         return True
     status_code = getattr(exc, "status_code", None)
     return status_code == 429 or "429" in str(exc) or "rate_limit" in str(exc).lower()
-
 
 def _build_result(
     promos: list[dict],
@@ -102,7 +100,6 @@ def _build_result(
         "fetched_at": fetched_at,
         "cache_file": str(cache_file) if cache_file else None,
     }
-
 
 def search_promos(
     api_key: str,
@@ -256,13 +253,11 @@ def search_promos(
             cache_file=cache_file,
         )
 
-
 def parse_date(value):
     try:
         return date.fromisoformat(str(value))
     except ValueError:
         return None
-
 
 def clean(data: dict, mall: str, today: date) -> list[dict]:
     """Buang data tanpa judul atau URL, serta promo yang sudah berakhir."""
@@ -287,6 +282,83 @@ def clean(data: dict, mall: str, today: date) -> list[dict]:
         })
     return results
 
+# --- Penyimpanan ke Supabase (tabel_diskon) ---
+
+def _fingerprint(promo: dict) -> str:
+    """Kunci unik promo: mal + tenant + judul + URL sumber.
+
+    Rumusnya sama persis dengan backfill SQL memakai digest(..., 'sha256'),
+    jadi fingerprint data lama dan data baru konsisten.
+    """
+    raw = "|".join([
+        str(promo.get("mall") or "").strip().lower(),
+        str(promo.get("tenant") or "").strip().lower(),
+        str(promo.get("title") or "").strip().lower(),
+        str(promo.get("source_url") or "").strip().lower(),
+    ])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+def _promo_to_row(promo: dict) -> dict:
+    """Petakan hasil clean() ke kolom tabel_diskon.
+
+    id dan created_at tidak dikirim, diisi otomatis oleh Supabase.
+    Tabel tidak punya kolom description, jadi digabung ke diskon_penawaran.
+    """
+    discount = (promo.get("discount") or "").strip()
+    description = (promo.get("description") or "").strip()
+    if description and description.lower() not in discount.lower():
+        discount = f"{discount} - {description}" if discount else description
+
+    return {
+        "tenant": promo.get("tenant") or None,
+        "mal": promo.get("mall"),
+        "judul_promo": promo.get("title"),
+        "diskon_penawaran": discount or None,
+        "tanggal_mulai": promo["start_date"].isoformat() if promo.get("start_date") else None,
+        "tanggal_berakhir": promo["end_date"].isoformat() if promo.get("end_date") else None,
+        "nama_sumber": promo.get("source") or None,
+        "url_sumber": promo.get("source_url"),
+        "fingerprint": _fingerprint(promo),
+    }
+
+def save_promos_to_supabase(promos: list[dict]) -> int:
+    """Upsert promo ke tabel_diskon berdasarkan fingerprint.
+
+    Promo yang sudah ada akan diperbarui, bukan diduplikat.
+    Kembalikan jumlah baris yang dikirim.
+    """
+    if not promos:
+        return 0
+
+    supabase_url = os.environ.get("SUPABASE_URL", "").rstrip("/")
+    service_key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    if not supabase_url or not service_key:
+        raise RuntimeError(
+            "SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY belum diset di environment."
+        )
+
+    # Buang duplikat di dalam satu batch, Postgres menolak upsert
+    # yang menyentuh baris yang sama dua kali dalam satu perintah.
+    rows_by_fingerprint = {}
+    for promo in promos:
+        row = _promo_to_row(promo)
+        rows_by_fingerprint[row["fingerprint"]] = row
+    rows = list(rows_by_fingerprint.values())
+
+    resp = requests.post(
+        f"{supabase_url}/rest/v1/{SUPABASE_TABLE}",
+        params={"on_conflict": "fingerprint"},
+        headers={
+            "apikey": service_key,
+            "Authorization": f"Bearer {service_key}",
+            "Content-Type": "application/json",
+            "Prefer": "resolution=merge-duplicates,return=minimal",
+        },
+        json=rows,
+        timeout=30,
+    )
+    resp.raise_for_status()
+    return len(rows)
 
 def format_promo_message(mall: str, res: dict) -> tuple[str, str]:
     """Kembalikan (level, pesan) yang dibedakan antara error API Groq, cache, dan kosong live."""
@@ -339,7 +411,6 @@ def format_promo_message(mall: str, res: dict) -> tuple[str, str]:
 
     return ("warning", f"Status tidak dikenal ({status}) untuk {mall}.")
 
-
 def run_promo_lookup(
     api_key: str,
     mall: str,
@@ -349,8 +420,10 @@ def run_promo_lookup(
     cache_dir: Path = CACHE_DIR,
     force_refresh: bool = False,
     pause_seconds: float = 1.5,
+    save_to_supabase: bool = True,
 ) -> dict:
-    """Jalankan search_promos() dan sertakan level + pesan yang siap dipakai pemanggil."""
+    """Jalankan search_promos(), simpan hasilnya ke tabel_diskon,
+    lalu sertakan level + pesan yang siap dipakai pemanggil."""
     target_date = today or date.today()
     res = search_promos(
         api_key=api_key,
@@ -362,9 +435,26 @@ def run_promo_lookup(
         pause_seconds=pause_seconds,
     )
     level, message = format_promo_message(mall, res)
+    promos = res.get("promos") or []
+
+    saved_count = 0
+    save_error = None
+    if save_to_supabase and promos:
+        try:
+            saved_count = save_promos_to_supabase(promos)
+            message += f" {saved_count} promo disimpan ke {SUPABASE_TABLE}."
+        except Exception as exc:
+            save_error = str(exc)
+            print(f"[WARN] Gagal simpan ke Supabase untuk '{mall}': {save_error}")
+            message += f" Gagal menyimpan ke {SUPABASE_TABLE}: {save_error}"
+            if level == "success":
+                level = "warning"
+
     return {
         "level": level,
         "message": message,
-        "promos": res.get("promos") or [],
+        "promos": promos,
+        "saved_count": saved_count,
+        "save_error": save_error,
         "raw": res,
     }
