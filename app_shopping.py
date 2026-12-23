@@ -6,7 +6,7 @@ import requests
 import streamlit as st
 
 # ================== CONFIG ==================
-st.set_page_config(page_title="Diskon Bekasi Hari Ini", page_icon="🛍️", layout="wide")
+st.set_page_config(page_title="Diskon Belanja di Mall Bekasi Hari Ini", page_icon="🛍️", layout="wide")
 
 MALLS = [
     "Pakuwon Mall Bekasi",
