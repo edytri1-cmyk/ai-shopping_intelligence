@@ -34,6 +34,12 @@ SUPABASE_URL = ambil_secret("SUPABASE_URL").rstrip("/")
 SUPABASE_KEY = ambil_secret("SUPABASE_SERVICE_ROLE_KEY") or ambil_secret("SUPABASE_ANON_KEY")
 GROQ_API_KEY = ambil_secret("GROQ_API_KEY")
 
+# ai_fetch.py membaca dari os.environ, jadi salin secret ke sana
+if SUPABASE_URL:
+    os.environ["SUPABASE_URL"] = SUPABASE_URL
+if SUPABASE_KEY:
+    os.environ["SUPABASE_SERVICE_ROLE_KEY"] = SUPABASE_KEY
+
 # ================== DATA DARI SUPABASE ==================
 def get_all_promos() -> pd.DataFrame:
     """Baca tabel_diskon, petakan nama kolom Indonesia ke nama yang dipakai UI."""
