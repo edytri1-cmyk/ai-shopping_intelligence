@@ -22,13 +22,25 @@ MALLS = [
 ]
 
 def ambil_secret(nama: str) -> str:
-    """Ambil secret dari environment lokal, atau st.secrets di Streamlit Cloud."""
+    """Ambil secret dari environment, st.secrets datar, atau st.secrets berkelompok."""
     if os.environ.get(nama):
         return os.environ[nama]
     try:
         return st.secrets[nama]
     except Exception:
-        return ""
+        pass
+    alias = {
+        "SUPABASE_URL": ("supabase", "url"),
+        "SUPABASE_SERVICE_ROLE_KEY": ("supabase", "key"),
+        "GROQ_API_KEY": ("api_keys", "GROQ_API_KEY"),
+    }
+    if nama in alias:
+        grup, kunci = alias[nama]
+        try:
+            return st.secrets[grup][kunci]
+        except Exception:
+            return ""
+    return ""
 
 SUPABASE_URL = ambil_secret("SUPABASE_URL").rstrip("/")
 SUPABASE_KEY = ambil_secret("SUPABASE_SERVICE_ROLE_KEY") or ambil_secret("SUPABASE_ANON_KEY")
